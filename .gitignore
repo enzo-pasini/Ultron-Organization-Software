@@ -1,0 +1,4 @@
+# Your personal data stays out of Git
+data/
+*.tmp
+__pycache__/
