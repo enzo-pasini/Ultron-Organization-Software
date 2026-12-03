@@ -73,8 +73,11 @@ input:focus,textarea:focus,select:focus{border-color:var(--red);box-shadow:var(-
 .tag.medium{border-color:#8A9099;color:var(--ink)}
 
 /* task details */
-.subs{margin:8px 0 0;padding-left:18px;list-style:disc;color:var(--ink)}
-.subs li{margin:2px 0}
+.subs-count{margin-top:8px;font-size:13px;color:var(--muted)}
+.subs{margin:4px 0 0;display:grid;gap:4px;color:var(--ink)}
+.subs li{display:flex;align-items:flex-start;gap:10px}
+.subs li span{padding-top:1px}
+.subs li.done span{text-decoration:line-through;color:var(--muted)}
 .desc{margin-top:8px;color:var(--muted)}
 .notes{margin-top:10px;padding:8px 12px;border-left:2px solid var(--red);background:rgba(225,6,0,.08);border-radius:0 6px 6px 0;font-size:15px}
 
@@ -100,6 +103,8 @@ input:focus,textarea:focus,select:focus{border-color:var(--red);box-shadow:var(-
 .check{flex:none;display:grid;place-items:center;width:26px;height:26px;margin-top:1px;border:1.5px solid var(--muted);border-radius:6px;background:none;color:#fff;font-weight:700;cursor:pointer}
 .check[aria-pressed=true]{background:var(--red);border-color:var(--red)}
 @media (pointer:coarse){.check{width:34px;height:34px}}
+.check.sm{width:20px;height:20px;margin-top:2px;border-radius:5px;font-size:12px}
+@media (pointer:coarse){.check.sm{width:30px;height:30px}}
 .triad{display:grid;gap:12px;justify-items:center;text-align:center}
 .triad h2{justify-self:start}
 .triad svg{width:100%;max-width:320px;height:auto;overflow:visible}

@@ -62,12 +62,21 @@ function normalize(s) {
     if (o) { o.title = 'Amplify skill of understanding code'; if (!o.description) o.description = CODE_DESC; ui.migrated = true; }
     meta.done = [...(meta.done || []), 'code-objective-v1'];
   }
+  const weeks = s.weeks && typeof s.weeks === 'object' ? s.weeks : {};
+  // Subtopics used to be plain text. Now each one is { text, done } so it can be checked off.
+  Object.values(weeks).forEach(w => ((w && w.tasks) || []).forEach(t => {
+    if (!Array.isArray(t.subtopics)) { t.subtopics = []; return; }
+    t.subtopics = t.subtopics.map(sub => {
+      if (typeof sub === 'string') { ui.migrated = true; return { text: sub, done: false }; }
+      return { text: String((sub && sub.text) || ''), done: !!(sub && sub.done) };
+    }).filter(sub => sub.text);
+  }));
   return {
     version: 1,
     meta,
     areas: Array.isArray(s.areas) ? s.areas : [],
     objectives,
-    weeks: s.weeks && typeof s.weeks === 'object' ? s.weeks : {},
+    weeks,
     days: s.days && typeof s.days === 'object' ? s.days : {},
     improvements: Array.isArray(s.improvements) ? s.improvements : []
   };
@@ -92,9 +101,9 @@ function starter() {
 const objById = id => state.objectives.find(o => o.id === id);
 const weekTasks = wk => (state.weeks[wk] && state.weeks[wk].tasks) || [];
 const findTask = (wk, id) => weekTasks(wk).find(t => t.id === id);
+const weekOfDay = dk => { const [y, m, d] = dk.split('-').map(Number); return weekKey(new Date(y, m - 1, d)); };
 function dayItems(dk) {
-  const [y, m, d] = dk.split('-').map(Number);
-  const wk = weekKey(new Date(y, m - 1, d));
+  const wk = weekOfDay(dk);
   return ((state.days[dk] && state.days[dk].items) || []).filter(i => findTask(wk, i.taskId));
 }
 function ensureDay(dk) { if (!state.days[dk]) state.days[dk] = { items: [] }; return state.days[dk]; }
@@ -109,8 +118,13 @@ function commit(fn, undoMsg) {
 }
 
 /* ---------- small pieces ---------- */
-function taskDetail(t) {
-  const subs = (t.subtopics || []).length ? `<ul class="subs">${t.subtopics.map(s => `<li>${esc(s)}</li>`).join('')}</ul>` : '';
+// wk = the week the task belongs to (needed to save a subtopic check).
+function taskDetail(t, wk) {
+  const list = t.subtopics || [];
+  const doneCount = list.filter(s => s.done).length;
+  const subs = list.length ? `<p class="subs-count">Subtopics ${doneCount}/${list.length}</p><ul class="subs">${list.map((s, i) => `<li class="${s.done ? 'done' : ''}">
+      <button class="check sm" data-act="toggle-sub" data-wk="${esc(wk)}" data-id="${esc(t.id)}" data-i="${i}" aria-pressed="${!!s.done}" aria-label="Done: ${esc(s.text)}">${s.done ? '✓' : ''}</button>
+      <span>${esc(s.text)}</span></li>`).join('')}</ul>` : '';
   const desc = t.description ? `<p class="desc">${esc(t.description)}</p>` : '';
   const notes = t.notes ? `<div class="notes">${esc(t.notes)}</div>` : '';
   return subs + desc + notes;
@@ -119,10 +133,10 @@ function objTag(t) {
   const o = t.objectiveId && objById(t.objectiveId);
   return o ? `<span class="tag" title="${esc(o.title)}">${esc(o.title.length > 26 ? o.title.slice(0, 25) + '…' : o.title)}</span>` : '';
 }
-function checkItem(it, t, dk, detailed) {
+function checkItem(it, t, dk, wk, detailed) {
   return `<li class="item ${it.done ? 'done' : ''}">
     <button class="check" data-act="toggle-item" data-day="${dk}" data-id="${esc(it.taskId)}" aria-pressed="${!!it.done}" aria-label="Done: ${esc(t.title)}">${it.done ? '✓' : ''}</button>
-    <div class="item-body"><strong>${esc(t.title)}</strong>${detailed ? taskDetail(t) : ''}</div>
+    <div class="item-body"><strong>${esc(t.title)}</strong>${detailed ? taskDetail(t, wk) : ''}</div>
     ${detailed ? '' : iconBtn('unpick', 'del', 'Remove from this day', `data-day="${dk}" data-id="${esc(it.taskId)}"`)}
   </li>`;
 }
@@ -135,7 +149,7 @@ function periodBlocks(dk, wk, items, detailed, highlight) {
     const past = highlight && order.indexOf(p.k) < order.indexOf(cur);
     return `<div class="period ${now ? 'now' : ''} ${past ? 'past' : ''}">
       <div class="period-head"><h3>${p.label}</h3>${now ? '<span class="tag red">Now</span>' : ''}</div>
-      ${list.length ? `<ul class="items">${list.map(i => checkItem(i, findTask(wk, i.taskId), dk, detailed)).join('')}</ul>` : '<p class="small muted">Nothing planned.</p>'}
+      ${list.length ? `<ul class="items">${list.map(i => checkItem(i, findTask(wk, i.taskId), dk, wk, detailed)).join('')}</ul>` : '<p class="small muted">Nothing planned.</p>'}
     </div>`;
   }).join('');
 }
@@ -151,7 +165,7 @@ function vDashboard() {
     : `<div class="empty"><p>No tasks picked for today yet.</p><a class="btn red" href="#today">Pick today's tasks</a></div>`;
   const week = tasks.length ? `<div class="week-list">${tasks.map(t => {
       const days = daysPlanned(wk, t.id, now);
-      return `<details><summary>${esc(t.title)}${days ? `<span class="tag">${days}</span>` : ''}</summary><div class="task-more">${taskDetail(t) || '<p class="small muted">No details.</p>'}</div></details>`;
+      return `<details><summary>${esc(t.title)}${days ? `<span class="tag">${days}</span>` : ''}</summary><div class="task-more">${taskDetail(t, wk) || '<p class="small muted">No details.</p>'}</div></details>`;
     }).join('')}</div>`
     : `<div class="empty"><p>No weekly sprint yet. Sunday is a good day to plan it.</p><a class="btn red" href="#week">Plan this week</a></div>`;
   return `${starterBar}
@@ -242,7 +256,7 @@ function vWeek() {
       const days = daysPlanned(wk, t.id, d);
       return `<article class="panel card">
         <div class="card-head"><h3>${esc(t.title)}</h3>${iconBtn('edit-task', 'edit', 'Edit task', `data-id="${esc(t.id)}"`)}${iconBtn('del-task', 'del', 'Delete task', `data-id="${esc(t.id)}"`)}</div>
-        ${objTag(t) ? `<div>${objTag(t)}</div>` : ''}${taskDetail(t)}
+        ${objTag(t) ? `<div>${objTag(t)}</div>` : ''}${taskDetail(t, wk)}
         <p class="card-foot">${days ? 'Planned for ' + esc(days) : 'Not planned on any day yet'}</p>
       </article>`;
     }).join('')}</div>`
@@ -389,10 +403,13 @@ function taskForm(t, day) {
   openForm({
     title: t ? 'Edit task' : day ? `New task for ${fmt(day, { weekday: 'long', month: 'short', day: 'numeric' })}` : `New task for ${weekLabel(ui.weekDate).split(':')[0]}`,
     fields,
-    values: t ? { ...t, subtopics: (t.subtopics || []).join('\n') } : day ? { period: isToday ? periodOf(new Date()) : 'morning' } : {},
+    values: t ? { ...t, subtopics: (t.subtopics || []).map(s => s.text).join('\n') } : day ? { period: isToday ? periodOf(new Date()) : 'morning' } : {},
     submit: t ? 'Save' : 'Add task',
     onSave: v => commit(() => {
-      const data = { title: v.title, subtopics: lines(v.subtopics), description: v.description.trim(), notes: v.notes.trim(), objectiveId: v.objectiveId || null };
+      // Keep the check on subtopics whose text did not change.
+      const wasDone = new Set(((t && t.subtopics) || []).filter(s => s.done).map(s => s.text));
+      const subtopics = lines(v.subtopics).map(text => ({ text, done: wasDone.has(text) }));
+      const data = { title: v.title, subtopics, description: v.description.trim(), notes: v.notes.trim(), objectiveId: v.objectiveId || null };
       if (t) { Object.assign(findTask(wk, t.id), data); return; }
       const id = uid();
       ensureWeek(wk).tasks.push({ id, ...data });
@@ -440,7 +457,15 @@ const actions = {
     else day.items.push({ taskId: b.dataset.id, period: b.dataset.period, done: false });
   }),
   unpick: b => commit(() => { const day = ensureDay(b.dataset.day); day.items = day.items.filter(i => i.taskId !== b.dataset.id); }),
-  'toggle-item': b => commit(() => { const it = ensureDay(b.dataset.day).items.find(i => i.taskId === b.dataset.id); if (it) it.done = !it.done; }),
+  'toggle-sub': b => commit(() => { const t = findTask(b.dataset.wk, b.dataset.id), s = t && t.subtopics[+b.dataset.i]; if (s) s.done = !s.done; }),
+  // Checking the whole task also checks all its subtopics. Unchecking it leaves them as they are.
+  'toggle-item': b => commit(() => {
+    const it = ensureDay(b.dataset.day).items.find(i => i.taskId === b.dataset.id);
+    if (!it) return;
+    it.done = !it.done;
+    const t = findTask(weekOfDay(b.dataset.day), it.taskId);
+    if (it.done && t) (t.subtopics || []).forEach(s => { s.done = true; });
+  }),
   'day-prev': () => { ui.dayDate = addDays(ui.dayDate, -1); ui.weekDate = ui.dayDate; render(); },
   'day-next': () => { ui.dayDate = addDays(ui.dayDate, 1); ui.weekDate = ui.dayDate; render(); },
   'day-now': () => { ui.dayDate = new Date(); render(); },
