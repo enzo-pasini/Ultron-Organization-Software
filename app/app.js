@@ -257,13 +257,14 @@ function vToday() {
       return `<li><span class="t">${esc(t.title)}</span><span class="seg">${PERIODS.map(p =>
         `<button data-act="pick" data-id="${esc(t.id)}" data-period="${p.k}" aria-pressed="${!!(it && it.period === p.k)}">${p.short}</button>`).join('')}</span></li>`;
     }).join('')}</ul>`
-    : `<div class="empty"><p>This week's sprint is empty.</p><a class="btn red" href="#week">Plan the week first</a></div>`;
-  return `<div class="page-head"><div><h1>Daily sprint</h1><p class="muted">Tap a time of day next to a task. Tap it again to remove it.</p></div></div>
+    : `<div class="empty"><p>This week's sprint is empty.</p><div class="row" style="justify-content:center"><a class="btn" href="#week">Plan the week</a><button class="btn red" data-act="add-day-task">+ Add a task for this day</button></div></div>`;
+  return `<div class="page-head"><div><h1>Daily sprint</h1><p class="muted">Tap a time of day next to a task. Tap it again to remove it. A new task here also joins this week's sprint.</p></div>
+    <button class="btn red" data-act="add-day-task">+ Add task</button></div>
   <div class="week-nav" style="margin-bottom:18px">${iconBtn('day-prev', 'prev', 'Previous day')}<strong>${esc(fmtDay(d))}</strong>${iconBtn('day-next', 'next', 'Next day')}${isToday ? '' : '<button class="btn ghost" data-act="day-now">Today</button>'}</div>
   <div class="day">
     <section class="panel"><div class="panel-head"><h2>This week's tasks</h2></div>${pick}</section>
     <section class="panel plan"><div class="panel-head"><h2>Plan for ${esc(fmt(d, { weekday: 'long' }))}</h2></div>
-      ${items.length ? periodBlocks(dk, wk, items, false, isToday) : '<p class="muted">Nothing picked yet. Choose from the list.</p>'}</section>
+      ${items.length ? periodBlocks(dk, wk, items, false, isToday) : '<p class="muted">Nothing picked yet. Choose from the list, or add a new task.</p>'}</section>
   </div>`;
 }
 
@@ -371,24 +372,31 @@ function objectiveForm(o, preset) {
     })
   });
 }
-function taskForm(t) {
-  const wk = weekKey(ui.weekDate);
+// Same form for both sprints. With a `day`, the new task goes into that day's
+// week AND straight onto that day, at the chosen time of day.
+function taskForm(t, day) {
+  const wk = weekKey(day || ui.weekDate);
   const objs = state.objectives.map(o => [o.id, `${o.level === 'big' ? 'Big' : 'Main'}: ${o.title}`]);
+  const fields = [
+    { key: 'title', label: 'Task title', required: true, max: 140 },
+    { key: 'subtopics', label: 'Subtopics', hint: 'one per line', type: 'textarea', rows: 3 },
+    { key: 'description', label: 'Brief description', type: 'textarea', rows: 2 },
+    { key: 'notes', label: 'Important notes', hint: 'optional', type: 'textarea', rows: 2 },
+    { key: 'objectiveId', label: 'Objective', hint: 'optional', type: 'select', options: [['', 'None'], ...objs] }
+  ];
+  const isToday = day && dayKey(day) === dayKey(new Date());
+  if (day) fields.push({ key: 'period', label: 'Time of day', type: 'select', options: PERIODS.map(p => [p.k, p.label]) });
   openForm({
-    title: t ? 'Edit task' : `New task for ${weekLabel(ui.weekDate).split(':')[0]}`,
-    fields: [
-      { key: 'title', label: 'Task title', required: true, max: 140 },
-      { key: 'subtopics', label: 'Subtopics', hint: 'one per line', type: 'textarea', rows: 3 },
-      { key: 'description', label: 'Brief description', type: 'textarea', rows: 2 },
-      { key: 'notes', label: 'Important notes', hint: 'optional', type: 'textarea', rows: 2 },
-      { key: 'objectiveId', label: 'Objective', hint: 'optional', type: 'select', options: [['', 'None'], ...objs] }
-    ],
-    values: t ? { ...t, subtopics: (t.subtopics || []).join('\n') } : {},
+    title: t ? 'Edit task' : day ? `New task for ${fmt(day, { weekday: 'long', month: 'short', day: 'numeric' })}` : `New task for ${weekLabel(ui.weekDate).split(':')[0]}`,
+    fields,
+    values: t ? { ...t, subtopics: (t.subtopics || []).join('\n') } : day ? { period: isToday ? periodOf(new Date()) : 'morning' } : {},
     submit: t ? 'Save' : 'Add task',
     onSave: v => commit(() => {
       const data = { title: v.title, subtopics: lines(v.subtopics), description: v.description.trim(), notes: v.notes.trim(), objectiveId: v.objectiveId || null };
-      if (t) Object.assign(findTask(wk, t.id), data);
-      else ensureWeek(wk).tasks.push({ id: uid(), ...data });
+      if (t) { Object.assign(findTask(wk, t.id), data); return; }
+      const id = uid();
+      ensureWeek(wk).tasks.push({ id, ...data });
+      if (day) ensureDay(dayKey(day)).items.push({ taskId: id, period: v.period || 'morning', done: false });
     })
   });
 }
@@ -423,6 +431,7 @@ const actions = {
   'week-next': () => { ui.weekDate = addDays(ui.weekDate, 7); render(); },
   'week-now': () => { ui.weekDate = new Date(); render(); },
   // daily sprint
+  'add-day-task': () => taskForm(null, ui.dayDate),
   pick: b => commit(() => {
     const day = ensureDay(dayKey(ui.dayDate));
     const it = day.items.find(i => i.taskId === b.dataset.id);
