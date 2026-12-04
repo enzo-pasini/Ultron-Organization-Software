@@ -1,6 +1,8 @@
 /* Ultron app logic: state, views and actions.
    Data shape (saved as one JSON object):
-   { version, meta, areas[], objectives[], weeks{ "2026-W49": {tasks[]} }, days{ "2026-12-02": {items[]} }, improvements[] } */
+   { version, meta, areas[], objectives[], weeks{ "2026-W49": {tasks[]} }, days{ "2026-12-02": {items[]} }, improvements[] }
+   A day item is { taskId, period, done, doneAt? }. A task may have completedAt (the weekly "Complete" button). The done items of all days ARE the history log:
+   nothing is copied, Settings → History just reads them. */
 {
 const Store = window.UltronStore;
 const $ = (s, r = document) => r.querySelector(s);
@@ -33,20 +35,22 @@ const PERIODS = [
 ];
 const periodOf = d => { const h = d.getHours(); return h >= 5 && h < 12 ? 'morning' : h >= 12 && h < 18 ? 'afternoon' : 'night'; };
 const PRIO = { high: 'High', medium: 'Medium', low: 'Low' };
-const VIEWS = ['dashboard', 'objectives', 'week', 'today', 'ideas'];
+const VIEWS = ['dashboard', 'objectives', 'week', 'today', 'ideas', 'settings'];
 
 const IC = {
   edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
   del: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
   prev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>',
-  next: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>'
+  next: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>',
+  done: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>',
+  reopen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg>'
 };
 const iconBtn = (act, icon, label, data = '') => `<button class="icon" data-act="${act}" ${data} aria-label="${esc(label)}" title="${esc(label)}">${IC[icon]}</button>`;
 
 /* ---------- state ---------- */
 let state = null;
-const ui = { view: 'dashboard', openBacklog: new Set(), weekDate: new Date(), dayDate: new Date(), undo: null, focusIdea: false, today: dayKey(new Date()) };
+const ui = { view: 'dashboard', openBacklog: new Set(), weekDate: new Date(), dayDate: new Date(), undo: null, focusIdea: false, today: dayKey(new Date()), historyAll: false, storeLabel: '' };
 
 function emptyState() {
   return { version: 1, meta: { starterNote: true }, areas: [], objectives: [], weeks: {}, days: {}, improvements: [] };
@@ -106,6 +110,36 @@ function dayItems(dk) {
   const wk = weekOfDay(dk);
   return ((state.days[dk] && state.days[dk].items) || []).filter(i => findTask(wk, i.taskId));
 }
+// Archived tasks of week `wk`, as seen on day `ref` (a "YYYY-MM-DD" key):
+// the LAST day the task was planned on is before `ref`, and it was checked as done that day.
+// So a task done today stays visible until tomorrow, and a task planned again later stays active.
+function archivedIds(wk, ref) {
+  const last = {};
+  Object.keys(state.days).filter(dk => weekOfDay(dk) === wk).sort()
+    .forEach(dk => (state.days[dk].items || []).forEach(i => { last[i.taskId] = { dk, done: i.done }; }));
+  const ids = new Set(Object.keys(last).filter(id => last[id].done && last[id].dk < ref));
+  // Marked as completed with the button in the weekly sprint: archived at once, from that day on.
+  weekTasks(wk).forEach(t => { if (t.completedAt && dayKey(new Date(t.completedAt)) <= ref) ids.add(t.id); });
+  return ids;
+}
+const archivedNote = n => n ? `<p class="small muted archived-note">${n} completed ${n === 1 ? 'task is' : 'tasks are'} archived in <a href="#settings">History</a>.</p>` : '';
+// History = every done item of every day, plus tasks marked as completed in the
+// weekly sprint (on the day they were marked, unless already done that day). Newest day first.
+function historyGroups() {
+  const byDay = {};
+  Object.keys(state.days).forEach(dk => {
+    const wk = weekOfDay(dk);
+    const items = dayItems(dk).filter(i => i.done).map(i => ({ ...i, task: findTask(wk, i.taskId) }));
+    if (items.length) byDay[dk] = items;
+  });
+  Object.values(state.weeks).forEach(w => ((w && w.tasks) || []).forEach(t => {
+    if (!t.completedAt) return;
+    const dk = dayKey(new Date(t.completedAt));
+    const list = byDay[dk] || (byDay[dk] = []);
+    if (!list.some(i => i.taskId === t.id)) list.push({ taskId: t.id, period: null, done: true, doneAt: t.completedAt, task: t });
+  }));
+  return Object.keys(byDay).sort().reverse().map(dk => ({ dk, items: byDay[dk] }));
+}
 function ensureDay(dk) { if (!state.days[dk]) state.days[dk] = { items: [] }; return state.days[dk]; }
 function ensureWeek(wk) { if (!state.weeks[wk]) state.weeks[wk] = { tasks: [] }; return state.weeks[wk]; }
 
@@ -119,12 +153,15 @@ function commit(fn, undoMsg) {
 
 /* ---------- small pieces ---------- */
 // wk = the week the task belongs to (needed to save a subtopic check).
-function taskDetail(t, wk) {
+// readOnly = show the checks without buttons (used in History).
+function taskDetail(t, wk, readOnly) {
   const list = t.subtopics || [];
   const doneCount = list.filter(s => s.done).length;
+  const box = (s, i) => readOnly
+    ? `<span class="check sm ro" aria-hidden="true">${s.done ? '✓' : ''}</span>`
+    : `<button class="check sm" data-act="toggle-sub" data-wk="${esc(wk)}" data-id="${esc(t.id)}" data-i="${i}" aria-pressed="${!!s.done}" aria-label="Done: ${esc(s.text)}">${s.done ? '✓' : ''}</button>`;
   const subs = list.length ? `<p class="subs-count">Subtopics ${doneCount}/${list.length}</p><ul class="subs">${list.map((s, i) => `<li class="${s.done ? 'done' : ''}">
-      <button class="check sm" data-act="toggle-sub" data-wk="${esc(wk)}" data-id="${esc(t.id)}" data-i="${i}" aria-pressed="${!!s.done}" aria-label="Done: ${esc(s.text)}">${s.done ? '✓' : ''}</button>
-      <span>${esc(s.text)}</span></li>`).join('')}</ul>` : '';
+      ${box(s, i)}<span>${esc(s.text)}</span></li>`).join('')}</ul>` : '';
   const desc = t.description ? `<p class="desc">${esc(t.description)}</p>` : '';
   const notes = t.notes ? `<div class="notes">${esc(t.notes)}</div>` : '';
   return subs + desc + notes;
@@ -157,7 +194,9 @@ function periodBlocks(dk, wk, items, detailed, highlight) {
 /* ---------- views ---------- */
 function vDashboard() {
   const now = new Date(), dk = dayKey(now), wk = weekKey(now);
-  const items = dayItems(dk), tasks = weekTasks(wk);
+  const items = dayItems(dk), allTasks = weekTasks(wk);
+  const archived = archivedIds(wk, dk);
+  const tasks = allTasks.filter(t => !archived.has(t.id));
   const done = items.filter(i => i.done).length;
   const pct = items.length ? Math.round(done / items.length * 100) : 0;
   const starterBar = state.meta.starterNote ? `<div class="note-bar"><span>Your starter objectives come from the examples in your brief. Edit or delete them in Objectives.</span><button class="link" data-act="hide-starter">Got it</button></div>` : '';
@@ -166,8 +205,10 @@ function vDashboard() {
   const week = tasks.length ? `<div class="week-list">${tasks.map(t => {
       const days = daysPlanned(wk, t.id, now);
       return `<details><summary>${esc(t.title)}${days ? `<span class="tag">${days}</span>` : ''}</summary><div class="task-more">${taskDetail(t, wk) || '<p class="small muted">No details.</p>'}</div></details>`;
-    }).join('')}</div>`
-    : `<div class="empty"><p>No weekly sprint yet. Sunday is a good day to plan it.</p><a class="btn red" href="#week">Plan this week</a></div>`;
+    }).join('')}</div>${archivedNote(allTasks.length - tasks.length)}`
+    : allTasks.length
+      ? `<div class="empty"><p>Every task of this week is done. Nice work.</p><a class="btn ghost" href="#settings">See history</a></div>`
+      : `<div class="empty"><p>No weekly sprint yet. Sunday is a good day to plan it.</p><a class="btn red" href="#week">Plan this week</a></div>`;
   return `${starterBar}
   <div class="page-head"><div><h1>${esc(fmtDay(now))}</h1><p class="muted">${esc(weekLabel(now))}</p></div>
     ${items.length ? `<div class="progress"><span>${done} of ${items.length} done</span><span class="bar"><i style="width:${pct}%"></i></span></div>` : ''}</div>
@@ -247,30 +288,48 @@ function objPanel(o) {
 }
 
 function vWeek() {
-  const d = ui.weekDate, wk = weekKey(d), tasks = weekTasks(wk);
+  const d = ui.weekDate, wk = weekKey(d), allTasks = weekTasks(wk);
   const isNow = wk === weekKey(new Date());
+  const archived = archivedIds(wk, dayKey(new Date()));
+  const tasks = allTasks.filter(t => !archived.has(t.id)), doneTasks = allTasks.filter(t => archived.has(t.id));
+  const card = t => {
+    const days = daysPlanned(wk, t.id, d);
+    const isDone = archived.has(t.id);
+    // Active card: "Complete" button. Completed card: "Reopen" only if it was completed with
+    // that button (a task checked in the daily sprint is reopened by unchecking it there).
+    const action = !isDone
+      ? `<button class="btn ghost sm" data-act="complete-task" data-id="${esc(t.id)}">${IC.done}Complete</button>`
+      : t.completedAt ? `<button class="btn ghost sm" data-act="reopen-task" data-id="${esc(t.id)}">${IC.reopen}Reopen</button>` : '';
+    const when = isDone && t.completedAt ? `Completed ${esc(fmt(new Date(t.completedAt), { weekday: 'short', month: 'short', day: 'numeric' }))}`
+      : isDone ? 'Done in the daily sprint' : days ? 'Planned for ' + esc(days) : 'Not planned on any day yet';
+    return `<article class="panel card ${isDone ? 'is-done' : ''}">
+        <div class="card-head"><h3>${esc(t.title)}</h3>${iconBtn('edit-task', 'edit', 'Edit task', `data-id="${esc(t.id)}"`)}${iconBtn('del-task', 'del', 'Delete task', `data-id="${esc(t.id)}"`)}</div>
+        ${objTag(t) ? `<div>${objTag(t)}</div>` : ''}${taskDetail(t, wk)}
+        <div class="card-foot"><span>${when}</span>${action}</div>
+      </article>`;
+  };
+  const doneList = doneTasks.length ? `<details class="done-list"><summary>Completed (${doneTasks.length})</summary><div class="cards">${doneTasks.map(card).join('')}</div></details>` : '';
   return `<div class="page-head"><div><h1>Weekly sprint</h1><p class="muted">Best planned on Sunday. Keep it short: a title, a few subtopics, a brief description.</p></div>
     <button class="btn red" data-act="add-task">+ Add task</button></div>
   <div class="week-nav" style="margin-bottom:18px">${iconBtn('week-prev', 'prev', 'Previous week')}<strong>${esc(weekLabel(d))}</strong>${iconBtn('week-next', 'next', 'Next week')}${isNow ? '' : '<button class="btn ghost" data-act="week-now">This week</button>'}</div>
-  ${tasks.length ? `<div class="cards">${tasks.map(t => {
-      const days = daysPlanned(wk, t.id, d);
-      return `<article class="panel card">
-        <div class="card-head"><h3>${esc(t.title)}</h3>${iconBtn('edit-task', 'edit', 'Edit task', `data-id="${esc(t.id)}"`)}${iconBtn('del-task', 'del', 'Delete task', `data-id="${esc(t.id)}"`)}</div>
-        ${objTag(t) ? `<div>${objTag(t)}</div>` : ''}${taskDetail(t, wk)}
-        <p class="card-foot">${days ? 'Planned for ' + esc(days) : 'Not planned on any day yet'}</p>
-      </article>`;
-    }).join('')}</div>`
-    : `<div class="empty"><p>No tasks for this week yet.</p><button class="btn red" data-act="add-task">+ Add the first task</button></div>`}`;
+  ${tasks.length ? `<div class="cards">${tasks.map(card).join('')}</div>`
+    : doneTasks.length ? `<div class="empty"><p>Every task of this week is done.</p><button class="btn red" data-act="add-task">+ Add task</button></div>`
+    : `<div class="empty"><p>No tasks for this week yet.</p><button class="btn red" data-act="add-task">+ Add the first task</button></div>`}
+  ${doneList}`;
 }
 
 function vToday() {
-  const d = ui.dayDate, dk = dayKey(d), wk = weekKey(d), tasks = weekTasks(wk), items = dayItems(dk);
+  const d = ui.dayDate, dk = dayKey(d), wk = weekKey(d), allTasks = weekTasks(wk), items = dayItems(dk);
   const isToday = dk === dayKey(new Date());
+  // Hide tasks that were already finished before the day on screen.
+  const archived = archivedIds(wk, dk);
+  const tasks = allTasks.filter(t => !archived.has(t.id));
   const pick = tasks.length ? `<ul class="pick">${tasks.map(t => {
       const it = items.find(i => i.taskId === t.id);
       return `<li><span class="t">${esc(t.title)}</span><span class="seg">${PERIODS.map(p =>
         `<button data-act="pick" data-id="${esc(t.id)}" data-period="${p.k}" aria-pressed="${!!(it && it.period === p.k)}">${p.short}</button>`).join('')}</span></li>`;
-    }).join('')}</ul>`
+    }).join('')}</ul>${archivedNote(allTasks.length - tasks.length)}`
+    : allTasks.length ? `<div class="empty"><p>Every task of this week is already done.</p><button class="btn red" data-act="add-day-task">+ Add a task for this day</button></div>${archivedNote(allTasks.length)}`
     : `<div class="empty"><p>This week's sprint is empty.</p><div class="row" style="justify-content:center"><a class="btn" href="#week">Plan the week</a><button class="btn red" data-act="add-day-task">+ Add a task for this day</button></div></div>`;
   return `<div class="page-head"><div><h1>Daily sprint</h1><p class="muted">Tap a time of day next to a task. Tap it again to remove it. A new task here also joins this week's sprint.</p></div>
     <button class="btn red" data-act="add-day-task">+ Add task</button></div>
@@ -312,17 +371,52 @@ function vIdeas() {
   </div>`;
 }
 
+const HISTORY_DAYS = 14; // days shown before "Show all"
+function vSettings() {
+  const groups = historyGroups();
+  const total = groups.reduce((n, g) => n + g.items.length, 0);
+  const shown = ui.historyAll ? groups : groups.slice(0, HISTORY_DAYS);
+  const today = dayKey(new Date());
+  const period = k => k ? (PERIODS.find(p => p.k === k) || {}).label || '' : 'Weekly sprint'; // no period = completed with the weekly button
+  const time = iso => iso ? new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+  const day = g => {
+    const [y, m, dd] = g.dk.split('-').map(Number), date = new Date(y, m - 1, dd);
+    return `<section class="log-day">
+      <h3>${g.dk === today ? 'Today' : esc(fmtDay(date))} <span class="muted small">${g.items.length} done</span></h3>
+      <div class="week-list">${g.items.map(i => `<details><summary>${esc(i.task.title)}<span class="log-meta">${objTag(i.task)}<span class="tag">${esc(period(i.period))}${i.doneAt ? ' · ' + esc(time(i.doneAt)) : ''}</span></span></summary>
+        <div class="task-more">${taskDetail(i.task, weekOfDay(g.dk), true) || '<p class="small muted">No details.</p>'}</div></details>`).join('')}</div>
+    </section>`;
+  };
+  const history = groups.length
+    ? `${shown.map(day).join('')}${groups.length > shown.length ? `<button class="btn ghost" data-act="history-all">Show all ${groups.length} days</button>` : ''}`
+    : '<div class="empty"><p>Nothing here yet. When you check a task as done in your daily sprint, it shows up here.</p></div>';
+  const where = ui.storeLabel === 'Saved on this PC'
+    ? 'Your data is the file <strong>data/ultron.json</strong> in the Ultron folder. The first version of each day is copied to <strong>data/backups</strong>.'
+    : esc(ui.storeLabel || 'Unknown') + '.';
+  return `<div class="page-head"><div><h1>Settings</h1><p class="muted">Things you need now and then, kept away from your daily screens.</p></div></div>
+  <div class="settings">
+    <section class="panel" aria-labelledby="hist-h">
+      <div class="panel-head"><h2 id="hist-h">History</h2><span class="muted small">${total} completed ${total === 1 ? 'task' : 'tasks'}</span></div>
+      <p class="small muted" style="margin-bottom:6px">Every task you finished. Checked in the daily sprint: it leaves the dashboard and the sprints the day after.
+        Marked with <strong>Complete</strong> in the weekly sprint: it leaves at once.
+        Finished one by mistake? Uncheck it in the <a href="#today">Daily sprint</a>, or use <strong>Reopen</strong> in the <a href="#week">Weekly sprint</a>.</p>
+      ${history}
+    </section>
+    <section class="panel"><h2 style="margin-bottom:10px">Your data</h2><p class="small">${where}</p></section>
+  </div>`;
+}
+
 /* ---------- render ---------- */
 function render(viewChanged) {
   const v = $('#view');
   const keep = {};
   if (!viewChanged) v.querySelectorAll('input[id]:not([type=radio]),textarea[id]').forEach(el => { if (el.value) keep[el.id] = el.value; });
   const focusId = !viewChanged && document.activeElement && document.activeElement.id;
-  v.innerHTML = { dashboard: vDashboard, objectives: vObjectives, week: vWeek, today: vToday, ideas: vIdeas }[ui.view]();
+  v.innerHTML = { dashboard: vDashboard, objectives: vObjectives, week: vWeek, today: vToday, ideas: vIdeas, settings: vSettings }[ui.view]();
   Object.entries(keep).forEach(([id, val]) => { const el = document.getElementById(id); if (el) el.value = val; });
   if (focusId) { const el = document.getElementById(focusId); if (el) el.focus(); }
-  document.querySelectorAll('.nav a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + ui.view));
-  document.querySelectorAll('.nav a[aria-current]').forEach(a => a.setAttribute('aria-current', 'page'));
+  document.querySelectorAll('.nav a, a.gear').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + ui.view));
+  document.querySelectorAll('.nav a[aria-current], a.gear[aria-current]').forEach(a => a.setAttribute('aria-current', 'page'));
   if (ui.focusIdea && ui.view === 'ideas') { ui.focusIdea = false; const t = $('#idea-title'); if (t) t.focus(); }
 }
 function route() {
@@ -444,6 +538,11 @@ const actions = {
   'del-task': b => { const wk = weekKey(ui.weekDate), t = findTask(wk, b.dataset.id);
     commit(() => { ensureWeek(wk).tasks = weekTasks(wk).filter(x => x.id !== t.id);
       Object.values(state.days).forEach(d => { d.items = d.items.filter(i => i.taskId !== t.id); }); }, `Deleted "${t.title}".`); },
+  // "Complete" on a weekly card: archive the task right away (it moves to Completed and to History).
+  'complete-task': b => { const t = findTask(weekKey(ui.weekDate), b.dataset.id);
+    commit(() => { t.completedAt = new Date().toISOString(); (t.subtopics || []).forEach(s => { s.done = true; }); }, `Moved "${t.title}" to Completed.`); },
+  'reopen-task': b => { const t = findTask(weekKey(ui.weekDate), b.dataset.id);
+    commit(() => { delete t.completedAt; }, `Reopened "${t.title}".`); },
   'week-prev': () => { ui.weekDate = addDays(ui.weekDate, -7); render(); },
   'week-next': () => { ui.weekDate = addDays(ui.weekDate, 7); render(); },
   'week-now': () => { ui.weekDate = new Date(); render(); },
@@ -463,12 +562,15 @@ const actions = {
     const it = ensureDay(b.dataset.day).items.find(i => i.taskId === b.dataset.id);
     if (!it) return;
     it.done = !it.done;
+    if (it.done) it.doneAt = new Date().toISOString(); else delete it.doneAt; // the time shown in History
     const t = findTask(weekOfDay(b.dataset.day), it.taskId);
     if (it.done && t) (t.subtopics || []).forEach(s => { s.done = true; });
   }),
   'day-prev': () => { ui.dayDate = addDays(ui.dayDate, -1); ui.weekDate = ui.dayDate; render(); },
   'day-next': () => { ui.dayDate = addDays(ui.dayDate, 1); ui.weekDate = ui.dayDate; render(); },
   'day-now': () => { ui.dayDate = new Date(); render(); },
+  // settings
+  'history-all': () => { ui.historyAll = true; render(); },
   // improvements
   'toggle-idea': b => commit(() => { const i = state.improvements.find(x => x.id === b.dataset.id); i.done = !i.done; }),
   'edit-idea': b => { const i = state.improvements.find(x => x.id === b.dataset.id);
@@ -550,6 +652,7 @@ setInterval(() => {
     if (data) { state = normalize(data); if (ui.migrated) Store.save(state); }
     else { state = starter(); Store.save(state); }
     $('#save').textContent = label;
+    ui.storeLabel = label;
     if (label.includes('browser only')) toast('Careful: changes are saved in this browser only.');
     route();
   } catch (err) {
