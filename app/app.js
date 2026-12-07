@@ -1,8 +1,16 @@
 /* Ultron app logic: state, views and actions.
    Data shape (saved as one JSON object):
    { version, meta, areas[], objectives[], weeks{ "2026-W49": {tasks[]} }, days{ "2026-12-02": {items[]} }, improvements[] }
-   A day item is { taskId, period, done, doneAt? }. A task may have completedAt (the weekly "Complete" button). The done items of all days ARE the history log:
-   nothing is copied, Settings → History just reads them. */
+   A day item is { taskId, periods: ['morning', 'night'], done, doneAt? }: one task can be planned for several
+   times of day (it is done once, and then it is done in all of them). A task may have completedAt (the weekly "Complete" button). The done items of all days ARE the history log:
+   nothing is copied, Settings → History just reads them.
+   Scheduling (the clock button):
+   - task.repeat = { days: [0-6], periods }: the task is added by itself to the daily sprint on those days
+     (days[dk].skip lists tasks you removed from a day) and is copied into each new week (same task.series).
+   - subtopic.repeat = { days }: only that topic repeats. When the task repeats, ALL its topics repeat.
+   - A repeating topic is done for one day only: subtopic.doneOn = "YYYY-MM-DD".
+   - A one-time topic that is checked gets doneAt and moves to "Topics completed" (the + button).
+     Unchecked there, it comes back with reopened = true (highlighted) until it is checked again. */
 {
 const Store = window.UltronStore;
 const $ = (s, r = document) => r.querySelector(s);
@@ -35,6 +43,31 @@ const PERIODS = [
 ];
 const periodOf = d => { const h = d.getHours(); return h >= 5 && h < 12 ? 'morning' : h >= 12 && h < 18 ? 'afternoon' : 'night'; };
 const PRIO = { high: 'High', medium: 'Medium', low: 'Low' };
+// Times of day of a task, always in day order (morning, afternoon, night). Empty list → [fallback] when given.
+const cleanPeriods = (list, fallback) => {
+  const ps = PERIODS.map(p => p.k).filter(k => (list || []).includes(k));
+  return ps.length || !fallback ? ps : [fallback];
+};
+const periodsLabel = ps => ps.map(k => (PERIODS.find(p => p.k === k) || {}).label).filter(Boolean).join(' / ');
+// Chips to pick one or more times of day (checkboxes named `name`).
+const periodPicker = (name, sel) => `<div class="field"><span class="field-label">Time of day <span class="muted small">one or more</span></span>
+  <div class="seg" role="group" aria-label="Time of day">${PERIODS.map(p =>
+    `<label><input type="checkbox" name="${name}" value="${p.k}" ${sel.includes(p.k) ? 'checked' : ''}><span>${p.label}</span></label>`).join('')}</div></div>`;
+const NO_PERIOD = 'Pick at least one time of day.';
+
+/* ---------- schedules ---------- */
+const WEEKDAYS = [1, 2, 3, 4, 5, 6, 0]; // Monday first (numbers are JS getDay: 0 = Sunday)
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const dateOf = dk => { const [y, m, d] = dk.split('-').map(Number); return new Date(y, m - 1, d); };
+const onDay = (days, dk) => days.includes(dateOf(dk).getDay());
+const repeatLabel = days => days.length === 7 ? 'Every day' : WEEKDAYS.filter(n => days.includes(n)).map(n => DAY_NAMES[n]).join(', ');
+// The days a topic repeats on: the task's days when the whole task repeats, else its own (null = one-time topic).
+const subDays = (t, s) => (t.repeat && t.repeat.days) || (s.repeat && s.repeat.days) || null;
+const subDone = (t, s, dk) => subDays(t, s) ? s.doneOn === dk : !!s.done;
+function cleanDays(r) {
+  const days = r && Array.isArray(r.days) ? [...new Set(r.days.map(Number).filter(n => n >= 0 && n <= 6))].sort() : [];
+  return days.length ? days : null;
+}
 const VIEWS = ['dashboard', 'objectives', 'week', 'today', 'ideas', 'settings'];
 
 const IC = {
@@ -44,13 +77,16 @@ const IC = {
   prev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>',
   next: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>',
   done: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>',
-  reopen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg>'
+  reopen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg>',
+  minus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+  repeat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M17 3l3 3-3 3M4 11V9a3 3 0 0 1 3-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 0 1-3 3H4"/></svg>'
 };
 const iconBtn = (act, icon, label, data = '') => `<button class="icon" data-act="${act}" ${data} aria-label="${esc(label)}" title="${esc(label)}">${IC[icon]}</button>`;
 
 /* ---------- state ---------- */
 let state = null;
-const ui = { view: 'dashboard', openBacklog: new Set(), weekDate: new Date(), dayDate: new Date(), undo: null, focusIdea: false, today: dayKey(new Date()), historyAll: false, storeLabel: '' };
+const ui = { view: 'dashboard', openBacklog: new Set(), openDone: new Set(), weekDate: new Date(), dayDate: new Date(), undo: null, focusIdea: false, today: dayKey(new Date()), historyAll: false, storeLabel: '' };
 
 function emptyState() {
   return { version: 1, meta: { starterNote: true }, areas: [], objectives: [], weeks: {}, days: {}, improvements: [] };
@@ -69,11 +105,26 @@ function normalize(s) {
   const weeks = s.weeks && typeof s.weeks === 'object' ? s.weeks : {};
   // Subtopics used to be plain text. Now each one is { text, done } so it can be checked off.
   Object.values(weeks).forEach(w => ((w && w.tasks) || []).forEach(t => {
+    const days = cleanDays(t.repeat);
+    // Old data had one `period`; now it is a list of `periods`.
+    if (days) t.repeat = { days, periods: cleanPeriods(t.repeat.periods || [t.repeat.period], 'morning') }; else delete t.repeat;
     if (!Array.isArray(t.subtopics)) { t.subtopics = []; return; }
     t.subtopics = t.subtopics.map(sub => {
       if (typeof sub === 'string') { ui.migrated = true; return { text: sub, done: false }; }
-      return { text: String((sub && sub.text) || ''), done: !!(sub && sub.done) };
+      const o = { text: String((sub && sub.text) || ''), done: !!(sub && sub.done) };
+      if (!sub) return o;
+      if (sub.doneAt) o.doneAt = String(sub.doneAt);
+      if (sub.doneOn) o.doneOn = String(sub.doneOn);
+      if (sub.reopened) o.reopened = true;
+      const d = cleanDays(sub.repeat);
+      if (d) o.repeat = { days: d };
+      return o;
     }).filter(sub => sub.text);
+  }));
+  const days = s.days && typeof s.days === 'object' ? s.days : {};
+  Object.values(days).forEach(d => ((d && d.items) || []).forEach(i => {
+    i.periods = cleanPeriods(i.periods || [i.period], 'morning');
+    delete i.period;
   }));
   return {
     version: 1,
@@ -81,7 +132,7 @@ function normalize(s) {
     areas: Array.isArray(s.areas) ? s.areas : [],
     objectives,
     weeks,
-    days: s.days && typeof s.days === 'object' ? s.days : {},
+    days,
     improvements: Array.isArray(s.improvements) ? s.improvements : []
   };
 }
@@ -115,8 +166,10 @@ function dayItems(dk) {
 // So a task done today stays visible until tomorrow, and a task planned again later stays active.
 function archivedIds(wk, ref) {
   const last = {};
+  // A repeating task is never archived: it comes back on its next scheduled day.
+  const repeating = new Set(weekTasks(wk).filter(t => t.repeat).map(t => t.id));
   Object.keys(state.days).filter(dk => weekOfDay(dk) === wk).sort()
-    .forEach(dk => (state.days[dk].items || []).forEach(i => { last[i.taskId] = { dk, done: i.done }; }));
+    .forEach(dk => (state.days[dk].items || []).forEach(i => { if (!repeating.has(i.taskId)) last[i.taskId] = { dk, done: i.done }; }));
   const ids = new Set(Object.keys(last).filter(id => last[id].done && last[id].dk < ref));
   // Marked as completed with the button in the weekly sprint: archived at once, from that day on.
   weekTasks(wk).forEach(t => { if (t.completedAt && dayKey(new Date(t.completedAt)) <= ref) ids.add(t.id); });
@@ -136,16 +189,68 @@ function historyGroups() {
     if (!t.completedAt) return;
     const dk = dayKey(new Date(t.completedAt));
     const list = byDay[dk] || (byDay[dk] = []);
-    if (!list.some(i => i.taskId === t.id)) list.push({ taskId: t.id, period: null, done: true, doneAt: t.completedAt, task: t });
+    if (!list.some(i => i.taskId === t.id)) list.push({ taskId: t.id, periods: null, done: true, doneAt: t.completedAt, task: t });
   }));
   return Object.keys(byDay).sort().reverse().map(dk => ({ dk, items: byDay[dk] }));
 }
 function ensureDay(dk) { if (!state.days[dk]) state.days[dk] = { items: [] }; return state.days[dk]; }
 function ensureWeek(wk) { if (!state.weeks[wk]) state.weeks[wk] = { tasks: [] }; return state.weeks[wk]; }
 
+// A new week (this one or later) gets a copy of every task that still repeats.
+// The copy starts fresh: all its topics unchecked.
+function syncWeek(wk) {
+  if (wk < weekKey(new Date())) return false;
+  const latest = {};
+  Object.keys(state.weeks).filter(k => k < wk).sort()
+    .forEach(k => weekTasks(k).forEach(t => { if (t.series) latest[t.series] = t; }));
+  const have = new Set(weekTasks(wk).map(t => t.series).filter(Boolean));
+  let changed = false;
+  Object.values(latest).forEach(t => {
+    if (!t.repeat || have.has(t.series)) return;
+    ensureWeek(wk).tasks.push({ id: uid(), series: t.series, title: t.title,
+      subtopics: (t.subtopics || []).map(s => ({ text: s.text, done: false })),
+      description: t.description || '', notes: t.notes || '', objectiveId: t.objectiveId || null,
+      repeat: { days: [...t.repeat.days], periods: [...t.repeat.periods] } });
+    changed = true;
+  });
+  return changed;
+}
+// On a scheduled day (today or later), a repeating task is added to that day by itself,
+// unless you removed it from that day.
+function syncDay(dk) {
+  if (dk < dayKey(new Date())) return false;
+  let changed = false;
+  weekTasks(weekOfDay(dk)).forEach(t => {
+    if (!t.repeat || t.completedAt || !onDay(t.repeat.days, dk)) return;
+    const day = state.days[dk];
+    if (day && ((day.skip || []).includes(t.id) || day.items.some(i => i.taskId === t.id))) return;
+    ensureDay(dk).items.push({ taskId: t.id, periods: [...t.repeat.periods], done: false });
+    changed = true;
+  });
+  return changed;
+}
+function syncSchedules() {
+  const now = new Date();
+  let changed = false;
+  [...new Set([weekKey(now), weekKey(ui.weekDate), weekKey(ui.dayDate)])].forEach(wk => { changed = syncWeek(wk) || changed; });
+  [...new Set([dayKey(now), dayKey(ui.dayDate)])].forEach(dk => { changed = syncDay(dk) || changed; });
+  return changed;
+}
+// Checking a whole task also checks its topics: one-time topics move to "Topics completed",
+// repeating topics are done for that day only.
+function completeTopics(t, dk) {
+  const now = new Date().toISOString();
+  (t.subtopics || []).forEach(s => {
+    const days = subDays(t, s);
+    if (days) { if (onDay(days, dk)) s.doneOn = dk; }
+    else if (!s.done) { s.done = true; s.doneAt = now; delete s.reopened; }
+  });
+}
+
 function commit(fn, undoMsg) {
   if (undoMsg) ui.undo = JSON.stringify(state);
   fn();
+  syncSchedules();
   Store.save(state);
   render();
   if (undoMsg) toast(undoMsg, true);
@@ -153,40 +258,90 @@ function commit(fn, undoMsg) {
 
 /* ---------- small pieces ---------- */
 // wk = the week the task belongs to (needed to save a subtopic check).
-// readOnly = show the checks without buttons (used in History).
-function taskDetail(t, wk, readOnly) {
+// readOnlyDay = a "YYYY-MM-DD" key: show every topic as it was that day, without buttons (used in History).
+// Otherwise: today's view. One-time topics already done are hidden here and live in "Topics completed",
+// and repeating topics show only on their scheduled days.
+const doneKey = (wk, t) => `${wk}:${t.id}`;
+const completedTopics = t => (t.subtopics || []).map((s, i) => ({ s, i }))
+  .filter(x => !subDays(t, x.s) && x.s.done)
+  .sort((a, b) => String(a.s.doneAt || '').localeCompare(String(b.s.doneAt || '')) || a.i - b.i); // first checked on top
+function taskDetail(t, wk, readOnlyDay, noDone) {
   const list = t.subtopics || [];
-  const doneCount = list.filter(s => s.done).length;
-  const box = (s, i) => readOnly
-    ? `<span class="check sm ro" aria-hidden="true">${s.done ? '✓' : ''}</span>`
-    : `<button class="check sm" data-act="toggle-sub" data-wk="${esc(wk)}" data-id="${esc(t.id)}" data-i="${i}" aria-pressed="${!!s.done}" aria-label="Done: ${esc(s.text)}">${s.done ? '✓' : ''}</button>`;
-  const subs = list.length ? `<p class="subs-count">Subtopics ${doneCount}/${list.length}</p><ul class="subs">${list.map((s, i) => `<li class="${s.done ? 'done' : ''}">
-      ${box(s, i)}<span>${esc(s.text)}</span></li>`).join('')}</ul>` : '';
+  const today = dayKey(new Date());
+  const repMark = s => { const d = subDays(t, s); return d ? `<span class="rep-mark" title="Repeats: ${esc(repeatLabel(d))}">${IC.repeat}</span>` : ''; };
+  const box = (s, i, done) => readOnlyDay
+    ? `<span class="check sm ro ${subDays(t, s) ? 'sched' : ''}" aria-hidden="true">${done ? '✓' : ''}</span>`
+    : `<button class="check sm ${subDays(t, s) ? 'sched' : ''}" data-act="toggle-sub" data-wk="${esc(wk)}" data-id="${esc(t.id)}" data-i="${i}" aria-pressed="${done}" aria-label="Done: ${esc(s.text)}">${done ? '✓' : ''}</button>`;
+  let subs = '';
+  if (readOnlyDay) {
+    const doneCount = list.filter(s => subDone(t, s, readOnlyDay)).length;
+    subs = list.length ? `<p class="subs-count">Subtopics ${doneCount}/${list.length}</p><ul class="subs">${list.map((s, i) => {
+      const done = subDone(t, s, readOnlyDay);
+      return `<li class="${done ? 'done' : ''}">${box(s, i, done)}<span>${esc(s.text)}</span>${repMark(s)}</li>`; }).join('')}</ul>` : '';
+  } else {
+    const rows = list.map((s, i) => ({ s, i, days: subDays(t, s) }));
+    const shown = rows.filter(x => x.days ? onDay(x.days, today) : !x.s.done);
+    const otherDays = rows.filter(x => x.days && !onDay(x.days, today)).length;
+    const completed = rows.filter(x => !x.days && x.s.done).length;
+    const total = shown.length + completed;
+    const doneCount = completed + shown.filter(x => x.days && x.s.doneOn === today).length;
+    subs = total ? `<p class="subs-count">Subtopics ${doneCount}/${total}</p>` : '';
+    if (shown.length) subs += `<ul class="subs">${shown.map(({ s, i, days }) => {
+      const done = days ? s.doneOn === today : false;
+      return `<li class="${done ? 'done' : ''} ${s.reopened ? 'reopened' : ''}">${box(s, i, done)}<span>${esc(s.text)}</span>${repMark(s)}</li>`; }).join('')}</ul>`;
+    else if (completed) subs += `<p class="small muted">All topics are completed. Open <strong>+</strong> to see them.</p>`;
+    if (otherDays) subs += `<p class="small muted rep-note">${otherDays} repeating ${otherDays === 1 ? 'topic is' : 'topics are'} not for today.</p>`;
+    if (!noDone && ui.openDone.has(doneKey(wk, t))) subs += topicsCompleted(t, wk);
+  }
   const desc = t.description ? `<p class="desc">${esc(t.description)}</p>` : '';
   const notes = t.notes ? `<div class="notes">${esc(t.notes)}</div>` : '';
   return subs + desc + notes;
 }
+// The hidden "Topics completed" section, opened with the + button.
+function topicsCompleted(t, wk) {
+  const items = completedTopics(t);
+  const data = i => `data-wk="${esc(wk)}" data-id="${esc(t.id)}" data-i="${i}"`;
+  return `<div class="topics-done" id="td-${esc(t.id)}">
+    <div class="td-head"><h4>Topics completed <span class="muted">${items.length}</span></h4>${iconBtn('toggle-done', 'del', 'Close topics completed', `data-wk="${esc(wk)}" data-id="${esc(t.id)}"`)}</div>
+    ${items.length ? `<ol>${items.map(({ s, i }, n) => `<li><span class="n">${n + 1}.</span>
+      <button class="check sm" data-act="toggle-sub" ${data(i)} aria-pressed="true" aria-label="Undo done: ${esc(s.text)}" title="Undo: back to the list">✓</button>
+      <span class="t">${esc(s.text)}</span>${iconBtn('edit-sub', 'edit', 'Rename or schedule this topic', data(i))}</li>`).join('')}</ol>`
+      : '<p class="small muted">Nothing here yet. Topics you check move here.</p>'}
+  </div>`;
+}
+// The buttons at the top right of a task: + (topics completed), then the clock (schedule).
+function taskActs(t, wk) {
+  const n = completedTopics(t).length;
+  const open = ui.openDone.has(doneKey(wk, t));
+  const plus = n || open ? `<button class="icon plus-btn" data-act="toggle-done" data-wk="${esc(wk)}" data-id="${esc(t.id)}" aria-expanded="${open}" aria-controls="td-${esc(t.id)}" aria-label="Topics completed (${n})" title="Topics completed (${n})">${IC[open ? 'minus' : 'plus']}<span class="n">${n}</span></button>` : '';
+  const sched = `<button class="icon ${t.repeat || (t.subtopics || []).some(s => s.repeat) ? 'on' : ''}" data-act="schedule-task" data-wk="${esc(wk)}" data-id="${esc(t.id)}" aria-label="Schedule" title="${t.repeat ? 'Repeats: ' + esc(repeatLabel(t.repeat.days)) : 'Schedule'}">${IC.clock}</button>`;
+  return plus + sched;
+}
+const repeatTag = t => t.repeat ? `<span class="tag rep" title="Repeats">${IC.repeat}${esc(repeatLabel(t.repeat.days))}</span>` : '';
 function objTag(t) {
   const o = t.objectiveId && objById(t.objectiveId);
   return o ? `<span class="tag" title="${esc(o.title)}">${esc(o.title.length > 26 ? o.title.slice(0, 25) + '…' : o.title)}</span>` : '';
 }
-function checkItem(it, t, dk, wk, detailed) {
+// `period` = the time-of-day block this row is drawn in (a task with several times of day has one row in each).
+function checkItem(it, t, dk, wk, detailed, period) {
   return `<li class="item ${it.done ? 'done' : ''}">
     <button class="check" data-act="toggle-item" data-day="${dk}" data-id="${esc(it.taskId)}" aria-pressed="${!!it.done}" aria-label="Done: ${esc(t.title)}">${it.done ? '✓' : ''}</button>
-    <div class="item-body"><strong>${esc(t.title)}</strong>${detailed ? taskDetail(t, wk) : ''}</div>
-    ${detailed ? '' : iconBtn('unpick', 'del', 'Remove from this day', `data-day="${dk}" data-id="${esc(it.taskId)}"`)}
+    <div class="item-body">${detailed
+      ? `<div class="item-head"><strong>${esc(t.title)}</strong><span class="acts">${taskActs(t, wk)}</span></div>${taskDetail(t, wk)}`
+      : `<strong>${esc(t.title)}</strong>${t.repeat ? ` <span class="rep-mark" title="Repeats: ${esc(repeatLabel(t.repeat.days))}">${IC.repeat}</span>` : ''}`}</div>
+    ${detailed ? '' : iconBtn('unpick', 'del', it.periods.length > 1 ? `Remove from ${periodsLabel([period])}` : 'Remove from this day', `data-day="${dk}" data-id="${esc(it.taskId)}" data-period="${period}"`)}
   </li>`;
 }
 function periodBlocks(dk, wk, items, detailed, highlight) {
   const cur = periodOf(new Date());
   const order = PERIODS.map(p => p.k);
   return PERIODS.map(p => {
-    const list = items.filter(i => i.period === p.k);
+    const list = items.filter(i => i.periods.includes(p.k));
     const now = highlight && p.k === cur;
     const past = highlight && order.indexOf(p.k) < order.indexOf(cur);
     return `<div class="period ${now ? 'now' : ''} ${past ? 'past' : ''}">
       <div class="period-head"><h3>${p.label}</h3>${now ? '<span class="tag red">Now</span>' : ''}</div>
-      ${list.length ? `<ul class="items">${list.map(i => checkItem(i, findTask(wk, i.taskId), dk, wk, detailed)).join('')}</ul>` : '<p class="small muted">Nothing planned.</p>'}
+      ${list.length ? `<ul class="items">${list.map(i => checkItem(i, findTask(wk, i.taskId), dk, wk, detailed, p.k)).join('')}</ul>` : '<p class="small muted">Nothing planned.</p>'}
     </div>`;
   }).join('');
 }
@@ -204,7 +359,7 @@ function vDashboard() {
     : `<div class="empty"><p>No tasks picked for today yet.</p><a class="btn red" href="#today">Pick today's tasks</a></div>`;
   const week = tasks.length ? `<div class="week-list">${tasks.map(t => {
       const days = daysPlanned(wk, t.id, now);
-      return `<details><summary>${esc(t.title)}${days ? `<span class="tag">${days}</span>` : ''}</summary><div class="task-more">${taskDetail(t, wk) || '<p class="small muted">No details.</p>'}</div></details>`;
+      return `<details data-key="dash-${esc(t.id)}"><summary>${esc(t.title)}${days ? `<span class="tag">${days}</span>` : ''}</summary><div class="task-more">${taskDetail(t, wk, null, true) || '<p class="small muted">No details.</p>'}</div></details>`;
     }).join('')}</div>${archivedNote(allTasks.length - tasks.length)}`
     : allTasks.length
       ? `<div class="empty"><p>Every task of this week is done. Nice work.</p><a class="btn ghost" href="#settings">See history</a></div>`
@@ -297,24 +452,27 @@ function vWeek() {
     const isDone = archived.has(t.id);
     // Active card: "Complete" button. Completed card: "Reopen" only if it was completed with
     // that button (a task checked in the daily sprint is reopened by unchecking it there).
-    const action = !isDone
-      ? `<button class="btn ghost sm" data-act="complete-task" data-id="${esc(t.id)}">${IC.done}Complete</button>`
+    // A repeating task has no "Complete" button: it stops when you turn its schedule off.
+    const action = t.repeat && !isDone ? ''
+      : !isDone ? `<button class="btn ghost sm" data-act="complete-task" data-id="${esc(t.id)}">${IC.done}Complete</button>`
       : t.completedAt ? `<button class="btn ghost sm" data-act="reopen-task" data-id="${esc(t.id)}">${IC.reopen}Reopen</button>` : '';
     const when = isDone && t.completedAt ? `Completed ${esc(fmt(new Date(t.completedAt), { weekday: 'short', month: 'short', day: 'numeric' }))}`
-      : isDone ? 'Done in the daily sprint' : days ? 'Planned for ' + esc(days) : 'Not planned on any day yet';
+      : isDone ? 'Done in the daily sprint'
+      : t.repeat ? `${IC.repeat} Repeats: ${esc(repeatLabel(t.repeat.days))} · ${esc(periodsLabel(t.repeat.periods))}`
+      : days ? 'Planned for ' + esc(days) : 'Not planned on any day yet';
     return `<article class="panel card ${isDone ? 'is-done' : ''}">
-        <div class="card-head"><h3>${esc(t.title)}</h3>${iconBtn('edit-task', 'edit', 'Edit task', `data-id="${esc(t.id)}"`)}${iconBtn('del-task', 'del', 'Delete task', `data-id="${esc(t.id)}"`)}</div>
+        <div class="card-head"><h3>${esc(t.title)}</h3>${taskActs(t, wk)}${iconBtn('edit-task', 'edit', 'Edit task', `data-id="${esc(t.id)}"`)}${iconBtn('del-task', 'del', 'Delete task', `data-id="${esc(t.id)}"`)}</div>
         ${objTag(t) ? `<div>${objTag(t)}</div>` : ''}${taskDetail(t, wk)}
         <div class="card-foot"><span>${when}</span>${action}</div>
       </article>`;
   };
-  const doneList = doneTasks.length ? `<details class="done-list"><summary>Completed (${doneTasks.length})</summary><div class="cards">${doneTasks.map(card).join('')}</div></details>` : '';
+  const doneList = doneTasks.length ? `<details class="done-list" data-key="week-done"><summary>Completed (${doneTasks.length})</summary><div class="cards">${doneTasks.map(card).join('')}</div></details>` : '';
   return `<div class="page-head"><div><h1>Weekly sprint</h1><p class="muted">Best planned on Sunday. Keep it short: a title, a few subtopics, a brief description.</p></div>
-    <button class="btn red" data-act="add-task">+ Add task</button></div>
+    <div class="row"><button class="btn" data-act="import-tasks">Import previous tasks</button><button class="btn red" data-act="add-task">+ Add task</button></div></div>
   <div class="week-nav" style="margin-bottom:18px">${iconBtn('week-prev', 'prev', 'Previous week')}<strong>${esc(weekLabel(d))}</strong>${iconBtn('week-next', 'next', 'Next week')}${isNow ? '' : '<button class="btn ghost" data-act="week-now">This week</button>'}</div>
   ${tasks.length ? `<div class="cards">${tasks.map(card).join('')}</div>`
     : doneTasks.length ? `<div class="empty"><p>Every task of this week is done.</p><button class="btn red" data-act="add-task">+ Add task</button></div>`
-    : `<div class="empty"><p>No tasks for this week yet.</p><button class="btn red" data-act="add-task">+ Add the first task</button></div>`}
+    : `<div class="empty"><p>No tasks for this week yet.</p><div class="row" style="justify-content:center"><button class="btn" data-act="import-tasks">Import previous tasks</button><button class="btn red" data-act="add-task">+ Add the first task</button></div></div>`}
   ${doneList}`;
 }
 
@@ -326,12 +484,12 @@ function vToday() {
   const tasks = allTasks.filter(t => !archived.has(t.id));
   const pick = tasks.length ? `<ul class="pick">${tasks.map(t => {
       const it = items.find(i => i.taskId === t.id);
-      return `<li><span class="t">${esc(t.title)}</span><span class="seg">${PERIODS.map(p =>
-        `<button data-act="pick" data-id="${esc(t.id)}" data-period="${p.k}" aria-pressed="${!!(it && it.period === p.k)}">${p.short}</button>`).join('')}</span></li>`;
+      return `<li><span class="t">${esc(t.title)}${t.repeat ? ' ' + repeatTag(t) : ''}</span><span class="seg">${PERIODS.map(p =>
+        `<button data-act="pick" data-id="${esc(t.id)}" data-period="${p.k}" aria-pressed="${!!(it && it.periods.includes(p.k))}">${p.short}</button>`).join('')}</span></li>`;
     }).join('')}</ul>${archivedNote(allTasks.length - tasks.length)}`
     : allTasks.length ? `<div class="empty"><p>Every task of this week is already done.</p><button class="btn red" data-act="add-day-task">+ Add a task for this day</button></div>${archivedNote(allTasks.length)}`
     : `<div class="empty"><p>This week's sprint is empty.</p><div class="row" style="justify-content:center"><a class="btn" href="#week">Plan the week</a><button class="btn red" data-act="add-day-task">+ Add a task for this day</button></div></div>`;
-  return `<div class="page-head"><div><h1>Daily sprint</h1><p class="muted">Tap a time of day next to a task. Tap it again to remove it. A new task here also joins this week's sprint.</p></div>
+  return `<div class="page-head"><div><h1>Daily sprint</h1><p class="muted">Tap one or more times of day next to a task (not sure when you'll do it? pick several). Tap again to remove it. A new task here also joins this week's sprint.</p></div>
     <button class="btn red" data-act="add-day-task">+ Add task</button></div>
   <div class="week-nav" style="margin-bottom:18px">${iconBtn('day-prev', 'prev', 'Previous day')}<strong>${esc(fmtDay(d))}</strong>${iconBtn('day-next', 'next', 'Next day')}${isToday ? '' : '<button class="btn ghost" data-act="day-now">Today</button>'}</div>
   <div class="day">
@@ -366,7 +524,7 @@ function vIdeas() {
     </form>
     <section class="panel"><div class="panel-head"><h2>Open ideas</h2><span class="muted small">${open.length}</span></div>
       ${open.length ? open.map(card).join('') : '<p class="muted">No open ideas. Nice.</p>'}
-      ${closed.length ? `<details class="done-list"><summary>Done (${closed.length})</summary>${closed.map(card).join('')}</details>` : ''}
+      ${closed.length ? `<details class="done-list" data-key="ideas-done"><summary>Done (${closed.length})</summary>${closed.map(card).join('')}</details>` : ''}
     </section>
   </div>`;
 }
@@ -377,14 +535,14 @@ function vSettings() {
   const total = groups.reduce((n, g) => n + g.items.length, 0);
   const shown = ui.historyAll ? groups : groups.slice(0, HISTORY_DAYS);
   const today = dayKey(new Date());
-  const period = k => k ? (PERIODS.find(p => p.k === k) || {}).label || '' : 'Weekly sprint'; // no period = completed with the weekly button
+  const period = ps => ps ? periodsLabel(ps) : 'Weekly sprint'; // no periods = completed with the weekly button
   const time = iso => iso ? new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
   const day = g => {
     const [y, m, dd] = g.dk.split('-').map(Number), date = new Date(y, m - 1, dd);
     return `<section class="log-day">
       <h3>${g.dk === today ? 'Today' : esc(fmtDay(date))} <span class="muted small">${g.items.length} done</span></h3>
-      <div class="week-list">${g.items.map(i => `<details><summary>${esc(i.task.title)}<span class="log-meta">${objTag(i.task)}<span class="tag">${esc(period(i.period))}${i.doneAt ? ' · ' + esc(time(i.doneAt)) : ''}</span></span></summary>
-        <div class="task-more">${taskDetail(i.task, weekOfDay(g.dk), true) || '<p class="small muted">No details.</p>'}</div></details>`).join('')}</div>
+      <div class="week-list">${g.items.map(i => `<details data-key="hist-${g.dk}-${esc(i.taskId)}"><summary>${esc(i.task.title)}<span class="log-meta">${objTag(i.task)}<span class="tag">${esc(period(i.periods))}${i.doneAt ? ' · ' + esc(time(i.doneAt)) : ''}</span></span></summary>
+        <div class="task-more">${taskDetail(i.task, weekOfDay(g.dk), g.dk) || '<p class="small muted">No details.</p>'}</div></details>`).join('')}</div>
     </section>`;
   };
   const history = groups.length
@@ -408,12 +566,16 @@ function vSettings() {
 
 /* ---------- render ---------- */
 function render(viewChanged) {
+  if (state && syncSchedules()) Store.save(state); // a new day or week may bring repeating tasks
   const v = $('#view');
   const keep = {};
   if (!viewChanged) v.querySelectorAll('input[id]:not([type=radio]),textarea[id]').forEach(el => { if (el.value) keep[el.id] = el.value; });
   const focusId = !viewChanged && document.activeElement && document.activeElement.id;
+  // Fold-out sections (<details>) that were open stay open after the redraw.
+  const openKeys = viewChanged ? [] : [...v.querySelectorAll('details[data-key][open]')].map(d => d.dataset.key);
   v.innerHTML = { dashboard: vDashboard, objectives: vObjectives, week: vWeek, today: vToday, ideas: vIdeas, settings: vSettings }[ui.view]();
   Object.entries(keep).forEach(([id, val]) => { const el = document.getElementById(id); if (el) el.value = val; });
+  v.querySelectorAll('details[data-key]').forEach(d => { if (openKeys.includes(d.dataset.key)) d.open = true; });
   if (focusId) { const el = document.getElementById(focusId); if (el) el.focus(); }
   document.querySelectorAll('.nav a, a.gear').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + ui.view));
   document.querySelectorAll('.nav a[aria-current], a.gear[aria-current]').forEach(a => a.setAttribute('aria-current', 'page'));
@@ -428,20 +590,21 @@ function route() {
 /* ---------- modal form & toast ---------- */
 let modalSave = null;
 function field(f, v) {
+  if (f.type === 'html') return f.html;
   const id = 'f-' + f.key;
   const lab = `<label for="${id}">${esc(f.label)}${f.required ? ' <span class="req">*</span>' : ''}${f.hint ? ` <span class="muted small">${esc(f.hint)}</span>` : ''}</label>`;
   if (f.type === 'textarea') return `<div class="field">${lab}<textarea id="${id}" name="${f.key}" rows="${f.rows || 3}">${esc(v)}</textarea></div>`;
   if (f.type === 'select') return `<div class="field">${lab}<select id="${id}" name="${f.key}">${f.options.map(([val, txt]) => `<option value="${esc(val)}" ${val === (v || '') ? 'selected' : ''}>${esc(txt)}</option>`).join('')}</select></div>`;
   return `<div class="field">${lab}<input id="${id}" name="${f.key}" value="${esc(v)}" maxlength="${f.max || 200}" autocomplete="off"></div>`;
 }
-function openForm({ title, fields, values = {}, submit = 'Save', onSave }) {
+function openForm({ title, fields, values = {}, submit = 'Save', onSave, check }) {
   const m = $('#modal');
   m.innerHTML = `<form class="sheet" id="mform" data-form="modal" novalidate role="dialog" aria-modal="true" aria-label="${esc(title)}">
     <h2>${esc(title)}</h2>${fields.map(f => field(f, values[f.key] ?? '')).join('')}
     <p class="err small" id="merr" hidden></p>
     <div class="row end"><button type="button" class="btn" data-act="close-modal">Cancel</button><button class="btn red">${esc(submit)}</button></div></form>`;
   m.hidden = false;
-  modalSave = { fields, onSave };
+  modalSave = { fields, onSave, check };
   const first = m.querySelector('input,textarea,select');
   if (first) first.focus();
 }
@@ -493,23 +656,195 @@ function taskForm(t, day) {
     { key: 'objectiveId', label: 'Objective', hint: 'optional', type: 'select', options: [['', 'None'], ...objs] }
   ];
   const isToday = day && dayKey(day) === dayKey(new Date());
-  if (day) fields.push({ key: 'period', label: 'Time of day', type: 'select', options: PERIODS.map(p => [p.k, p.label]) });
+  if (day) fields.push({ key: 'periods', type: 'html', html: periodPicker('periods', [isToday ? periodOf(new Date()) : 'morning']) });
   openForm({
     title: t ? 'Edit task' : day ? `New task for ${fmt(day, { weekday: 'long', month: 'short', day: 'numeric' })}` : `New task for ${weekLabel(ui.weekDate).split(':')[0]}`,
     fields,
-    values: t ? { ...t, subtopics: (t.subtopics || []).map(s => s.text).join('\n') } : day ? { period: isToday ? periodOf(new Date()) : 'morning' } : {},
+    values: t ? { ...t, subtopics: (t.subtopics || []).map(s => s.text).join('\n') } : {},
     submit: t ? 'Save' : 'Add task',
-    onSave: v => commit(() => {
-      // Keep the check on subtopics whose text did not change.
-      const wasDone = new Set(((t && t.subtopics) || []).filter(s => s.done).map(s => s.text));
-      const subtopics = lines(v.subtopics).map(text => ({ text, done: wasDone.has(text) }));
+    check: fd => day && !fd.getAll('periods').length ? NO_PERIOD : '',
+    onSave: (v, fd) => commit(() => {
+      // A subtopic whose text did not change keeps its check, its place in "Topics completed" and its schedule.
+      const old = ((t && t.subtopics) || []).slice();
+      const subtopics = lines(v.subtopics).map(text => {
+        const k = old.findIndex(s => s.text === text);
+        return k >= 0 ? old.splice(k, 1)[0] : { text, done: false };
+      });
       const data = { title: v.title, subtopics, description: v.description.trim(), notes: v.notes.trim(), objectiveId: v.objectiveId || null };
       if (t) { Object.assign(findTask(wk, t.id), data); return; }
       const id = uid();
       ensureWeek(wk).tasks.push({ id, ...data });
-      if (day) ensureDay(dayKey(day)).items.push({ taskId: id, period: v.period || 'morning', done: false });
+      if (day) ensureDay(dayKey(day)).items.push({ taskId: id, periods: cleanPeriods(fd.getAll('periods'), 'morning'), done: false });
     })
   });
+}
+
+// "Import previous tasks" in the weekly sprint: copy tasks of earlier weeks into week `wk`.
+// A copy keeps the same `series` as its source, so a task already in `wk` (or already copied) is not offered again,
+// and only the newest copy of each task is listed.
+const weekStart = wk => { const [y, w] = wk.split('-W').map(Number); return addDays(monday(new Date(y, 0, 4)), (w - 1) * 7); };
+function importForm(wk) {
+  const seen = new Set(weekTasks(wk).map(t => t.series || t.id));
+  const today = dayKey(new Date());
+  const weeks = Object.keys(state.weeks).filter(k => k < wk).sort().reverse().map(k => {
+    const archived = archivedIds(k, today);
+    const tasks = weekTasks(k).filter(t => { const s = t.series || t.id; if (seen.has(s)) return false; seen.add(s); return true; })
+      .map(t => ({ t, done: archived.has(t.id) }))
+      .sort((a, b) => a.done - b.done); // unfinished tasks first
+    return { k, tasks };
+  }).filter(w => w.tasks.length);
+  if (!weeks.length) { toast('There are no tasks in earlier weeks to import.'); return; }
+  // Short preview: the title and up to 2 topics. The "…" only says there is more; it is not a button.
+  const item = (k, { t, done }) => {
+    const subs = (t.subtopics || []).map(s => s.text);
+    const more = subs.length > 2 || t.description || t.notes;
+    return `<label class="imp-item"><input type="checkbox" name="imp" value="${esc(k)}|${esc(t.id)}">
+      <span class="imp-body"><span class="imp-title">${esc(t.title)}${done ? ' <span class="tag">Done</span>' : ''}</span>
+      ${subs.slice(0, 2).map(s => `<span class="imp-sub">${esc(s)}</span>`).join('')}${more ? '<span class="imp-more" title="Has more details">…</span>' : ''}</span></label>`;
+  };
+  const html = `<p class="small muted" style="margin-bottom:10px">Pick tasks to copy into ${esc(weekLabel(weekStart(wk)).split(':')[0])}, with their topics, description and notes.</p>
+    <div class="week-list imp">${weeks.map((w, n) => `<details ${n === 0 ? 'open' : ''}><summary>${esc(weekLabel(weekStart(w.k)))}<span class="tag">${w.tasks.length}</span></summary>
+      <div class="imp-list">${w.tasks.map(x => item(w.k, x)).join('')}</div></details>`).join('')}</div>`;
+  openForm({
+    title: 'Import previous tasks',
+    fields: [{ key: 'imp', type: 'html', html }],
+    submit: 'Import',
+    check: fd => fd.getAll('imp').length ? '' : 'Pick at least one task.',
+    onSave: (v, fd) => {
+      const picked = fd.getAll('imp').map(x => x.split('|')).map(([k, id]) => findTask(k, id)).filter(Boolean);
+      commit(() => picked.forEach(t => ensureWeek(wk).tasks.push(copyTask(t))),
+        picked.length === 1 ? `Imported "${picked[0].title}".` : `Imported ${picked.length} tasks.`);
+    }
+  });
+}
+// The copy starts fresh (not completed). Topics already done stay done, in "Topics completed" (+),
+// so you continue where you stopped. Repeating topics start unchecked.
+function copyTask(t) {
+  const c = { id: uid(), series: t.series || t.id, title: t.title,
+    subtopics: (t.subtopics || []).map(s => {
+      const o = { text: s.text, done: !subDays(t, s) && !!s.done };
+      if (o.done && s.doneAt) o.doneAt = s.doneAt;
+      if (s.repeat) o.repeat = { days: [...s.repeat.days] };
+      return o;
+    }),
+    description: t.description || '', notes: t.notes || '',
+    objectiveId: t.objectiveId && objById(t.objectiveId) ? t.objectiveId : null };
+  if (t.repeat) c.repeat = { days: [...t.repeat.days], periods: [...t.repeat.periods] };
+  return c;
+}
+
+// "Don't repeat / Every day / Selected days" + day chips. `p` prefixes the input names.
+function repeatPicker(p, days) {
+  const mode = !days ? 'none' : days.length === 7 ? 'daily' : 'days';
+  return `<div class="rep" data-rep="${p}">
+    <div class="seg" role="radiogroup" aria-label="Repeat">${[['none', "Don't repeat"], ['daily', 'Every day'], ['days', 'Selected days']].map(([k, l]) =>
+      `<label><input type="radio" name="${p}-mode" value="${k}" ${mode === k ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
+    <div class="seg days" data-days role="group" aria-label="Days" ${mode === 'days' ? '' : 'hidden'}>${WEEKDAYS.map(n =>
+      `<label><input type="checkbox" name="${p}-d" value="${n}" ${mode === 'days' && days.includes(n) ? 'checked' : ''}><span>${DAY_NAMES[n]}</span></label>`).join('')}</div>
+  </div>`;
+}
+// null = don't repeat, [] = "Selected days" with no day ticked (an error), else the days.
+function readRepeat(fd, p) {
+  const mode = fd.get(p + '-mode');
+  if (mode === 'daily') return [0, 1, 2, 3, 4, 5, 6];
+  if (mode === 'days') return fd.getAll(p + '-d').map(Number);
+  return null;
+}
+const NO_DAY = 'Pick at least one day for "Selected days".';
+
+// The clock button: repeat the whole task, or only some of its topics.
+function scheduleForm(wk, t) {
+  const subs = t.subtopics || [];
+  const taskOn = !!t.repeat;
+  // To keep this window short, only a few topics show at first: the ones that already repeat,
+  // then the open ones, then the completed ones. "Show all topics" reveals the rest.
+  const rank = s => s.repeat ? 0 : s.done ? 2 : 1;
+  const order = subs.map((s, i) => ({ s, i })).sort((a, b) => rank(a.s) - rank(b.s) || a.i - b.i);
+  const nRep = subs.filter(s => s.repeat).length;
+  const shownCount = Math.max(2, nRep);
+  const html = `<fieldset class="sched">
+      <legend>Repeat the whole task</legend>
+      ${repeatPicker('task', t.repeat && t.repeat.days)}
+      <div data-when ${taskOn ? '' : 'hidden'}>${periodPicker('task-period', t.repeat ? t.repeat.periods : [periodOf(new Date())])}</div>
+      <p class="small muted">On these days the task is added by itself to your daily sprint and dashboard, and it carries on into the next weeks. All its topics repeat with it.</p>
+    </fieldset>
+    <fieldset class="sched">
+      <legend><button type="button" class="sched-toggle" data-act="sched-toggle" aria-expanded="false" aria-controls="sched-topics" ${taskOn ? 'disabled' : ''}>${IC.next}Repeat only some topics${nRep ? ` <span class="muted">· ${nRep} ${nRep === 1 ? 'repeats' : 'repeat'}</span>` : ''}</button></legend>
+      <p class="small muted" data-topic-note ${taskOn ? '' : 'hidden'}>The whole task repeats, so all its topics repeat with it.</p>
+      <div id="sched-topics" data-topic-body hidden>
+        ${subs.length ? order.map(({ s, i }, n) => `<div class="sub-rep" ${n >= shownCount ? 'data-more hidden' : ''}><p>${esc(s.text)}</p>${repeatPicker('s' + i, s.repeat && s.repeat.days)}</div>`).join('')
+          : '<p class="small muted">This task has no topics. Add them with the pencil (Edit task).</p>'}
+        ${order.length > shownCount ? `<button type="button" class="btn ghost sm show-all" data-act="sched-all" data-more="${order.length - shownCount}" aria-expanded="false">Show all topics (${order.length - shownCount} more)</button>` : ''}
+        <p class="small muted">A repeating topic is checked for one day only: it comes back unchecked on its next day, and it is hidden on the other days.</p>
+      </div>
+    </fieldset>`;
+  openForm({
+    title: `Schedule: ${t.title}`,
+    fields: [{ key: 'sched', type: 'html', html }],
+    check: fd => {
+      const tr = readRepeat(fd, 'task');
+      if (tr) return !tr.length ? NO_DAY : !fd.getAll('task-period').length ? NO_PERIOD : '';
+      return subs.some((s, i) => { const r = readRepeat(fd, 's' + i); return r && !r.length; }) ? NO_DAY : '';
+    },
+    onSave: (v, fd) => commit(() => {
+      const task = findTask(wk, t.id);
+      if (!task) return;
+      const tr = readRepeat(fd, 'task');
+      if (tr) {
+        if (!task.repeat) (task.subtopics || []).forEach(s => { s.done = false; delete s.doneAt; delete s.reopened; }); // every topic now repeats
+        const periods = cleanPeriods(fd.getAll('task-period'), 'morning');
+        task.repeat = { days: tr, periods };
+        // Days already planned (today and later, not done yet) move to the new times of day.
+        const today = dayKey(new Date());
+        Object.keys(state.days).filter(dk => dk >= today).forEach(dk => (state.days[dk].items || []).forEach(i => {
+          if (i.taskId === task.id && !i.done) i.periods = [...periods];
+        }));
+        task.series = task.series || task.id;
+        delete task.completedAt;
+        return;
+      }
+      delete task.repeat;
+      (task.subtopics || []).forEach((s, i) => setTopicRepeat(s, readRepeat(fd, 's' + i)));
+    }) || toast('Schedule saved.')
+  });
+}
+// Turning a topic into a repeating one takes it out of "Topics completed"; turning it off starts it unchecked.
+function setTopicRepeat(s, days) {
+  if (days) {
+    if (!s.repeat) { s.done = false; delete s.doneAt; delete s.reopened; }
+    s.repeat = { days };
+  } else if (s.repeat) { delete s.repeat; delete s.doneOn; s.done = false; }
+}
+// The pencil in "Topics completed": rename the topic and/or schedule it.
+function topicForm(wk, t, i) {
+  const s = t.subtopics[i];
+  openForm({
+    title: 'Edit topic',
+    fields: [{ key: 'text', label: 'Topic', required: true, max: 240 },
+      { key: 'rep', type: 'html', html: `<fieldset class="sched"><legend>Repeat this topic</legend>${t.repeat
+        ? '<p class="small muted">The whole task repeats, so this topic repeats with it.</p>'
+        : repeatPicker('sub', s.repeat && s.repeat.days) + '<p class="small muted">If it repeats, it goes back to the task list and comes back unchecked on each of its days.</p>'}</fieldset>` }],
+    values: { text: s.text },
+    check: fd => { const r = readRepeat(fd, 'sub'); return r && !r.length ? NO_DAY : ''; },
+    onSave: (v, fd) => commit(() => {
+      const task = findTask(wk, t.id), sub = task && task.subtopics[i];
+      if (!sub) return;
+      sub.text = v.text;
+      if (!task.repeat) setTopicRepeat(sub, readRepeat(fd, 'sub'));
+    })
+  });
+}
+
+// Removing a repeating task from a day is remembered, so it is not added back by itself.
+function removeFromDay(day, taskId) {
+  day.items = day.items.filter(i => i.taskId !== taskId);
+  if (Object.values(state.weeks).some(w => (w.tasks || []).some(t => t.id === taskId && t.repeat)))
+    day.skip = [...new Set([...(day.skip || []), taskId])];
+}
+// Take one time of day away from a task; with none left, the task leaves the day.
+function unpickPeriod(day, it, p) {
+  if (it.periods.length > 1 && it.periods.includes(p)) it.periods = it.periods.filter(k => k !== p);
+  else removeFromDay(day, it.taskId);
 }
 
 /* ---------- actions ---------- */
@@ -534,13 +869,17 @@ const actions = {
   'del-backlog': b => commit(() => { objById(b.dataset.id).backlog.splice(+b.dataset.i, 1); }),
   // weekly sprint
   'add-task': () => taskForm(null),
+  'import-tasks': () => importForm(weekKey(ui.weekDate)),
   'edit-task': b => taskForm(findTask(weekKey(ui.weekDate), b.dataset.id)),
   'del-task': b => { const wk = weekKey(ui.weekDate), t = findTask(wk, b.dataset.id);
     commit(() => { ensureWeek(wk).tasks = weekTasks(wk).filter(x => x.id !== t.id);
-      Object.values(state.days).forEach(d => { d.items = d.items.filter(i => i.taskId !== t.id); }); }, `Deleted "${t.title}".`); },
+      Object.values(state.days).forEach(d => { d.items = d.items.filter(i => i.taskId !== t.id); });
+      // A deleted repeating task stops repeating (else an older week's copy would bring it back).
+      if (t.series) Object.values(state.weeks).forEach(w => (w.tasks || []).forEach(x => { if (x.series === t.series) delete x.repeat; }));
+    }, `Deleted "${t.title}".`); },
   // "Complete" on a weekly card: archive the task right away (it moves to Completed and to History).
   'complete-task': b => { const t = findTask(weekKey(ui.weekDate), b.dataset.id);
-    commit(() => { t.completedAt = new Date().toISOString(); (t.subtopics || []).forEach(s => { s.done = true; }); }, `Moved "${t.title}" to Completed.`); },
+    commit(() => { t.completedAt = new Date().toISOString(); completeTopics(t, dayKey(new Date())); }, `Moved "${t.title}" to Completed.`); },
   'reopen-task': b => { const t = findTask(weekKey(ui.weekDate), b.dataset.id);
     commit(() => { delete t.completedAt; }, `Reopened "${t.title}".`); },
   'week-prev': () => { ui.weekDate = addDays(ui.weekDate, -7); render(); },
@@ -548,15 +887,43 @@ const actions = {
   'week-now': () => { ui.weekDate = new Date(); render(); },
   // daily sprint
   'add-day-task': () => taskForm(null, ui.dayDate),
+  // A task can be on several times of day: each button adds or removes one of them.
   pick: b => commit(() => {
-    const day = ensureDay(dayKey(ui.dayDate));
+    const day = ensureDay(dayKey(ui.dayDate)), p = b.dataset.period;
     const it = day.items.find(i => i.taskId === b.dataset.id);
-    if (it && it.period === b.dataset.period) day.items = day.items.filter(i => i !== it);
-    else if (it) it.period = b.dataset.period;
-    else day.items.push({ taskId: b.dataset.id, period: b.dataset.period, done: false });
+    if (!it) { day.items.push({ taskId: b.dataset.id, periods: [p], done: false }); if (day.skip) day.skip = day.skip.filter(id => id !== b.dataset.id); }
+    else if (!it.periods.includes(p)) it.periods = cleanPeriods([...it.periods, p]);
+    else unpickPeriod(day, it, p);
   }),
-  unpick: b => commit(() => { const day = ensureDay(b.dataset.day); day.items = day.items.filter(i => i.taskId !== b.dataset.id); }),
-  'toggle-sub': b => commit(() => { const t = findTask(b.dataset.wk, b.dataset.id), s = t && t.subtopics[+b.dataset.i]; if (s) s.done = !s.done; }),
+  unpick: b => commit(() => {
+    const day = ensureDay(b.dataset.day), it = day.items.find(i => i.taskId === b.dataset.id);
+    if (it) unpickPeriod(day, it, b.dataset.period);
+  }),
+  // A one-time topic moves to "Topics completed" when checked; unchecked there, it comes back highlighted.
+  // A repeating topic is checked for today only.
+  'toggle-sub': b => {
+    const t = findTask(b.dataset.wk, b.dataset.id), s = t && t.subtopics[+b.dataset.i];
+    if (!s) return;
+    const today = dayKey(new Date());
+    if (subDays(t, s)) { commit(() => { if (s.doneOn === today) delete s.doneOn; else s.doneOn = today; }); return; }
+    const finishing = !s.done;
+    commit(() => {
+      s.done = finishing;
+      if (finishing) { s.doneAt = new Date().toISOString(); delete s.reopened; }
+      else { delete s.doneAt; s.reopened = true; }
+    }, finishing ? `"${s.text}" moved to Topics completed (+).` : null);
+    if (!finishing) toast(`"${s.text}" is back in the list.`);
+  },
+  'toggle-done': b => { const k = `${b.dataset.wk}:${b.dataset.id}`; ui.openDone.has(k) ? ui.openDone.delete(k) : ui.openDone.add(k); render(); },
+  // Schedule window: the arrow opens "Repeat only some topics"; "Show all topics" reveals the rest.
+  'sched-toggle': b => { const open = b.getAttribute('aria-expanded') !== 'true';
+    b.setAttribute('aria-expanded', open); $('#sched-topics').hidden = !open; },
+  'sched-all': b => { const all = b.getAttribute('aria-expanded') !== 'true';
+    b.setAttribute('aria-expanded', all);
+    $('#modal').querySelectorAll('[data-more]:not(button)').forEach(el => { el.hidden = !all; });
+    b.textContent = all ? 'Show fewer topics' : `Show all topics (${b.dataset.more} more)`; },
+  'schedule-task': b => { const t = findTask(b.dataset.wk, b.dataset.id); if (t) scheduleForm(b.dataset.wk, t); },
+  'edit-sub': b => { const t = findTask(b.dataset.wk, b.dataset.id); if (t && t.subtopics[+b.dataset.i]) topicForm(b.dataset.wk, t, +b.dataset.i); },
   // Checking the whole task also checks all its subtopics. Unchecking it leaves them as they are.
   'toggle-item': b => commit(() => {
     const it = ensureDay(b.dataset.day).items.find(i => i.taskId === b.dataset.id);
@@ -564,7 +931,7 @@ const actions = {
     it.done = !it.done;
     if (it.done) it.doneAt = new Date().toISOString(); else delete it.doneAt; // the time shown in History
     const t = findTask(weekOfDay(b.dataset.day), it.taskId);
-    if (it.done && t) (t.subtopics || []).forEach(s => { s.done = true; });
+    if (it.done && t) completeTopics(t, b.dataset.day);
   }),
   'day-prev': () => { ui.dayDate = addDays(ui.dayDate, -1); ui.weekDate = ui.dayDate; render(); },
   'day-next': () => { ui.dayDate = addDays(ui.dayDate, 1); ui.weekDate = ui.dayDate; render(); },
@@ -592,6 +959,19 @@ document.addEventListener('click', e => {
   actions[b.dataset.act] && actions[b.dataset.act](b);
 });
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+// Schedule window: show the day chips only for "Selected days"; when the whole task repeats, hide the per-topic choices.
+$('#modal').addEventListener('change', e => {
+  const rep = e.target.closest('[data-rep]');
+  if (!rep || !e.target.name.endsWith('-mode')) return;
+  const mode = e.target.value;
+  rep.querySelector('[data-days]').hidden = mode !== 'days';
+  if (rep.dataset.rep !== 'task') return;
+  const m = $('#modal'), show = (sel, on) => { const el = m.querySelector(sel); if (el) el.hidden = !on; };
+  show('[data-when]', mode !== 'none');
+  show('[data-topic-note]', mode !== 'none');
+  const tog = m.querySelector('.sched-toggle');
+  if (tog) { tog.disabled = mode !== 'none'; show('[data-topic-body]', mode === 'none' && tog.getAttribute('aria-expanded') === 'true'); }
+});
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
 
 document.addEventListener('submit', e => {
@@ -602,9 +982,12 @@ document.addEventListener('submit', e => {
   if (f.dataset.form === 'modal' && modalSave) {
     const missing = modalSave.fields.filter(x => x.required && !String(v[x.key] || '').trim());
     if (missing.length) { const er = $('#merr'); er.textContent = `Please fill in: ${missing.map(x => x.label).join(', ')}.`; er.hidden = false; return; }
+    const fd = new FormData(f); // for fields with several values (the day checkboxes)
+    const problem = modalSave.check && modalSave.check(fd);
+    if (problem) { const er = $('#merr'); er.textContent = problem; er.hidden = false; return; }
     const { onSave } = modalSave;
     closeModal();
-    onSave(v);
+    onSave(v, fd);
   } else if (f.dataset.form === 'backlog') {
     const text = (v.text || '').trim();
     if (!text) return;
