@@ -9,7 +9,8 @@
      (days[dk].skip lists tasks you removed from a day) and is copied into each new week (same task.series).
    - subtopic.repeat = { days }: only that topic repeats. When the task repeats, ALL its topics repeat.
    - A repeating topic is done for one day only: subtopic.doneOn = "YYYY-MM-DD".
-   - A one-time topic that is checked gets doneAt and moves to "Topics completed" (the + button).
+   - A one-time topic that is checked gets doneAt and held = true: it stays in the list, crossed out,
+     until you press "Move checked to completed". Then held is removed and it lives in "Topics completed" (the + button).
      Unchecked there, it comes back with reopened = true (highlighted) until it is checked again. */
 {
 const Store = window.UltronStore;
@@ -116,6 +117,7 @@ function normalize(s) {
       if (sub.doneAt) o.doneAt = String(sub.doneAt);
       if (sub.doneOn) o.doneOn = String(sub.doneOn);
       if (sub.reopened) o.reopened = true;
+      if (sub.held && o.done) o.held = true;
       const d = cleanDays(sub.repeat);
       if (d) o.repeat = { days: d };
       return o;
@@ -236,14 +238,14 @@ function syncSchedules() {
   [...new Set([dayKey(now), dayKey(ui.dayDate)])].forEach(dk => { changed = syncDay(dk) || changed; });
   return changed;
 }
-// Checking a whole task also checks its topics: one-time topics move to "Topics completed",
-// repeating topics are done for that day only.
+// Checking a whole task also checks its topics: one-time topics are checked and wait for
+// "Move checked to completed", repeating topics are done for that day only.
 function completeTopics(t, dk) {
   const now = new Date().toISOString();
   (t.subtopics || []).forEach(s => {
     const days = subDays(t, s);
     if (days) { if (onDay(days, dk)) s.doneOn = dk; }
-    else if (!s.done) { s.done = true; s.doneAt = now; delete s.reopened; }
+    else if (!s.done) { s.done = true; s.doneAt = now; s.held = true; delete s.reopened; }
   });
 }
 
@@ -263,7 +265,7 @@ function commit(fn, undoMsg) {
 // and repeating topics show only on their scheduled days.
 const doneKey = (wk, t) => `${wk}:${t.id}`;
 const completedTopics = t => (t.subtopics || []).map((s, i) => ({ s, i }))
-  .filter(x => !subDays(t, x.s) && x.s.done)
+  .filter(x => !subDays(t, x.s) && x.s.done && !x.s.held)
   .sort((a, b) => String(a.s.doneAt || '').localeCompare(String(b.s.doneAt || '')) || a.i - b.i); // first checked on top
 function taskDetail(t, wk, readOnlyDay, noDone) {
   const list = t.subtopics || [];
@@ -280,16 +282,20 @@ function taskDetail(t, wk, readOnlyDay, noDone) {
       return `<li class="${done ? 'done' : ''}">${box(s, i, done)}<span>${esc(s.text)}</span>${repMark(s)}</li>`; }).join('')}</ul>` : '';
   } else {
     const rows = list.map((s, i) => ({ s, i, days: subDays(t, s) }));
-    const shown = rows.filter(x => x.days ? onDay(x.days, today) : !x.s.done);
+    // A checked one-time topic stays here (held) until you move it to "Topics completed".
+    const shown = rows.filter(x => x.days ? onDay(x.days, today) : !x.s.done || x.s.held);
     const otherDays = rows.filter(x => x.days && !onDay(x.days, today)).length;
-    const completed = rows.filter(x => !x.days && x.s.done).length;
+    const completed = rows.filter(x => !x.days && x.s.done && !x.s.held).length;
+    const isDone = x => x.days ? x.s.doneOn === today : x.s.done;
+    const held = shown.some(x => !x.days && x.s.held);
     const total = shown.length + completed;
-    const doneCount = completed + shown.filter(x => x.days && x.s.doneOn === today).length;
+    const doneCount = completed + shown.filter(isDone).length;
     subs = total ? `<p class="subs-count">Subtopics ${doneCount}/${total}</p>` : '';
-    if (shown.length) subs += `<ul class="subs">${shown.map(({ s, i, days }) => {
-      const done = days ? s.doneOn === today : false;
+    if (shown.length) subs += `<ul class="subs">${shown.map(x => {
+      const { s, i } = x, done = isDone(x);
       return `<li class="${done ? 'done' : ''} ${s.reopened ? 'reopened' : ''}">${box(s, i, done)}<span>${esc(s.text)}</span>${repMark(s)}</li>`; }).join('')}</ul>`;
     else if (completed) subs += `<p class="small muted">All topics are completed. Open <strong>+</strong> to see them.</p>`;
+    if (held) subs += `<button class="btn ghost sm move-done" data-act="move-done" data-wk="${esc(wk)}" data-id="${esc(t.id)}">${IC.next}Move checked to completed</button>`;
     if (otherDays) subs += `<p class="small muted rep-note">${otherDays} repeating ${otherDays === 1 ? 'topic is' : 'topics are'} not for today.</p>`;
     if (!noDone && ui.openDone.has(doneKey(wk, t))) subs += topicsCompleted(t, wk);
   }
@@ -604,11 +610,49 @@ function openForm({ title, fields, values = {}, submit = 'Save', onSave, check }
     <p class="err small" id="merr" hidden></p>
     <div class="row end"><button type="button" class="btn" data-act="close-modal">Cancel</button><button class="btn red">${esc(submit)}</button></div></form>`;
   m.hidden = false;
-  modalSave = { fields, onSave, check };
+  modalSave = { fields, onSave, check, start: formSnapshot() };
   const first = m.querySelector('input,textarea,select');
   if (first) first.focus();
 }
 function closeModal() { $('#modal').hidden = true; $('#modal').innerHTML = ''; modalSave = null; }
+// The text in the pop-up's text boxes, to see later how much was typed since it opened.
+function formSnapshot() {
+  const f = $('#mform');
+  return f ? [...f.querySelectorAll('input[type=text], input:not([type]), textarea')].map(el => el.value) : [];
+}
+// How many characters were typed (or replaced) since the pop-up opened, in all its text boxes.
+// For each box: what is left after removing the part at the start and at the end that did not change.
+function typedChars(start, now) {
+  return now.reduce((sum, cur, k) => {
+    const old = start[k] || '';
+    let a = 0;
+    while (a < cur.length && a < old.length && cur[a] === old[a]) a++;
+    let b = 0;
+    while (b < cur.length - a && b < old.length - a && cur[cur.length - 1 - b] === old[old.length - 1 - b]) b++;
+    return sum + Math.max(cur.length, old.length) - a - b;
+  }, 0);
+}
+// Less than this many typed characters: a click outside (or Escape) closes the pop-up without asking.
+const WARN_AFTER_CHARS = 7;
+// A click outside the pop-up (or Escape) asks first when you typed at least WARN_AFTER_CHARS characters.
+// "Cancel" inside the pop-up still closes it directly.
+function askCloseModal() {
+  const m = $('#modal');
+  if (m.hidden) return;
+  if (!modalSave || typedChars(modalSave.start, formSnapshot()) < WARN_AFTER_CHARS) { closeModal(); return; }
+  if (m.querySelector('.confirm-close')) return;
+  m.insertAdjacentHTML('beforeend', `<div class="confirm-close"><div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="cc-title" aria-describedby="cc-text">
+    <h2 id="cc-title">Close without saving?</h2>
+    <p id="cc-text" class="muted">What you wrote in this window will be lost.</p>
+    <div class="row end"><button type="button" class="btn red" data-act="keep-editing">Keep editing</button><button type="button" class="btn" data-act="close-modal">Close and discard</button></div></div></div>`);
+  m.querySelector('[data-act="keep-editing"]').focus();
+}
+function keepEditing() {
+  const c = $('#modal').querySelector('.confirm-close');
+  if (c) c.remove();
+  const first = $('#modal').querySelector('input,textarea,select');
+  if (first) first.focus();
+}
 
 let toastTimer = null;
 function toast(msg, undo) {
@@ -724,6 +768,7 @@ function copyTask(t) {
     subtopics: (t.subtopics || []).map(s => {
       const o = { text: s.text, done: !subDays(t, s) && !!s.done };
       if (o.done && s.doneAt) o.doneAt = s.doneAt;
+      if (o.done && s.held) o.held = true;
       if (s.repeat) o.repeat = { days: [...s.repeat.days] };
       return o;
     }),
@@ -791,7 +836,7 @@ function scheduleForm(wk, t) {
       if (!task) return;
       const tr = readRepeat(fd, 'task');
       if (tr) {
-        if (!task.repeat) (task.subtopics || []).forEach(s => { s.done = false; delete s.doneAt; delete s.reopened; }); // every topic now repeats
+        if (!task.repeat) (task.subtopics || []).forEach(s => { s.done = false; delete s.doneAt; delete s.reopened; delete s.held; }); // every topic now repeats
         const periods = cleanPeriods(fd.getAll('task-period'), 'morning');
         task.repeat = { days: tr, periods };
         // Days already planned (today and later, not done yet) move to the new times of day.
@@ -811,7 +856,7 @@ function scheduleForm(wk, t) {
 // Turning a topic into a repeating one takes it out of "Topics completed"; turning it off starts it unchecked.
 function setTopicRepeat(s, days) {
   if (days) {
-    if (!s.repeat) { s.done = false; delete s.doneAt; delete s.reopened; }
+    if (!s.repeat) { s.done = false; delete s.doneAt; delete s.reopened; delete s.held; }
     s.repeat = { days };
   } else if (s.repeat) { delete s.repeat; delete s.doneOn; s.done = false; }
 }
@@ -852,6 +897,7 @@ const actions = {
   'hide-starter': () => commit(() => { state.meta.starterNote = false; }),
   'quick-idea': () => { ui.focusIdea = true; if (ui.view === 'ideas') render(); },
   'close-modal': closeModal,
+  'keep-editing': keepEditing,
   undo: () => { if (!ui.undo) return; state = JSON.parse(ui.undo); ui.undo = null; Store.save(state); render(); $('#toast').hidden = true; },
   // objectives
   'add-area': () => openForm({ title: 'New area of life', fields: [{ key: 'name', label: 'Area name', required: true, max: 60 }],
@@ -899,20 +945,26 @@ const actions = {
     const day = ensureDay(b.dataset.day), it = day.items.find(i => i.taskId === b.dataset.id);
     if (it) unpickPeriod(day, it, b.dataset.period);
   }),
-  // A one-time topic moves to "Topics completed" when checked; unchecked there, it comes back highlighted.
+  // A one-time topic, when checked, stays in the list (held) until "Move checked to completed".
+  // Unchecked inside "Topics completed", it comes back to the list highlighted.
   // A repeating topic is checked for today only.
   'toggle-sub': b => {
     const t = findTask(b.dataset.wk, b.dataset.id), s = t && t.subtopics[+b.dataset.i];
     if (!s) return;
     const today = dayKey(new Date());
     if (subDays(t, s)) { commit(() => { if (s.doneOn === today) delete s.doneOn; else s.doneOn = today; }); return; }
-    const finishing = !s.done;
-    commit(() => {
-      s.done = finishing;
-      if (finishing) { s.doneAt = new Date().toISOString(); delete s.reopened; }
-      else { delete s.doneAt; s.reopened = true; }
-    }, finishing ? `"${s.text}" moved to Topics completed (+).` : null);
-    if (!finishing) toast(`"${s.text}" is back in the list.`);
+    if (!s.done) { commit(() => { s.done = true; s.doneAt = new Date().toISOString(); s.held = true; delete s.reopened; }); return; }
+    if (s.held) { commit(() => { s.done = false; delete s.doneAt; delete s.held; }); return; } // unchecked before moving it
+    commit(() => { s.done = false; delete s.doneAt; s.reopened = true; });
+    toast(`"${s.text}" is back in the list.`);
+  },
+  // The confirmation: every checked topic of this task goes to "Topics completed" (+).
+  'move-done': b => {
+    const t = findTask(b.dataset.wk, b.dataset.id);
+    if (!t) return;
+    const n = (t.subtopics || []).filter(s => s.held).length;
+    commit(() => t.subtopics.forEach(s => { delete s.held; }),
+      n === 1 ? 'Moved 1 topic to Topics completed (+).' : `Moved ${n} topics to Topics completed (+).`);
   },
   'toggle-done': b => { const k = `${b.dataset.wk}:${b.dataset.id}`; ui.openDone.has(k) ? ui.openDone.delete(k) : ui.openDone.add(k); render(); },
   // Schedule window: the arrow opens "Repeat only some topics"; "Show all topics" reveals the rest.
@@ -958,7 +1010,14 @@ document.addEventListener('click', e => {
   e.preventDefault();
   actions[b.dataset.act] && actions[b.dataset.act](b);
 });
-$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+// The pop-up closes only when the click both starts and ends on the dark background.
+// So selecting text with the mouse and releasing it outside the pop-up does nothing.
+let pressedOnBackdrop = false;
+$('#modal').addEventListener('pointerdown', e => { pressedOnBackdrop = e.target.id === 'modal'; });
+$('#modal').addEventListener('click', e => {
+  if (e.target.id === 'modal' && pressedOnBackdrop) askCloseModal();
+  pressedOnBackdrop = false;
+});
 // Schedule window: show the day chips only for "Selected days"; when the whole task repeats, hide the per-topic choices.
 $('#modal').addEventListener('change', e => {
   const rep = e.target.closest('[data-rep]');
@@ -972,7 +1031,10 @@ $('#modal').addEventListener('change', e => {
   const tog = m.querySelector('.sched-toggle');
   if (tog) { tog.disabled = mode !== 'none'; show('[data-topic-body]', mode === 'none' && tog.getAttribute('aria-expanded') === 'true'); }
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || $('#modal').hidden) return;
+  if ($('#modal').querySelector('.confirm-close')) keepEditing(); else askCloseModal();
+});
 
 document.addEventListener('submit', e => {
   const f = e.target;
