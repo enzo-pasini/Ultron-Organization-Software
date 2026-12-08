@@ -12,7 +12,9 @@
    - A repeating topic is done for one day only: subtopic.doneOn = "YYYY-MM-DD".
    - A one-time topic that is checked gets doneAt and held = true: it stays in the list, crossed out,
      until you press "Move checked to completed". Then held is removed and it lives in "Topics completed" (the + button).
-     Unchecked there, it comes back with reopened = true (highlighted) until it is checked again. */
+     Unchecked there, it comes back with reopened = true (highlighted) until it is checked again.
+   Nested topics: subtopic.level = 0 (missing), 1, 2… Typed like Markdown: "# Topic", "## Sub-topic", "### deeper".
+   The list stays flat: the topics right after a topic with a higher level are its children. */
 {
 const Store = window.UltronStore;
 const $ = (s, r = document) => r.querySelector(s);
@@ -66,6 +68,33 @@ const repeatLabel = days => days.length === 7 ? 'Every day' : WEEKDAYS.filter(n 
 // The days a topic repeats on: the task's days when the whole task repeats, else its own (null = one-time topic).
 const subDays = (t, s) => (t.repeat && t.repeat.days) || (s.repeat && s.repeat.days) || null;
 const subDone = (t, s, dk) => subDays(t, s) ? s.doneOn === dk : !!s.done;
+
+/* ---------- nested topics ---------- */
+const MAX_LEVEL = 5; // "######" is the deepest, like Markdown headings
+const lvl = s => s.level || 0;
+// Each line of the Subtopics box becomes { text, level }. "# A" = level 0, "## B" = level 1…
+// A line without "#" is a normal topic (level 0). A level can only go one step deeper than the line above.
+function parseTopics(text) {
+  let prev = -1;
+  return lines(text).map(line => {
+    const m = line.match(/^(#{1,6})\s+(.+)$/);
+    const level = Math.min(m ? m[1].length - 1 : 0, prev + 1, MAX_LEVEL);
+    prev = level;
+    return { text: m ? m[2].trim() : line, level };
+  });
+}
+// The opposite, to fill the Edit box. A task without nested topics keeps plain lines.
+function topicsText(list) {
+  const nested = list.some(s => lvl(s));
+  return list.map(s => nested ? '#'.repeat(lvl(s) + 1) + ' ' + s.text : s.text).join('\n');
+}
+// All topics under topic i (children, grandchildren…), and only its direct children.
+function descendants(list, i) {
+  const out = [];
+  for (let j = i + 1; j < list.length && lvl(list[j]) > lvl(list[i]); j++) out.push(j);
+  return out;
+}
+const childrenOf = (list, i) => descendants(list, i).filter(j => lvl(list[j]) === lvl(list[i]) + 1);
 function cleanDays(r) {
   const days = r && Array.isArray(r.days) ? [...new Set(r.days.map(Number).filter(n => n >= 0 && n <= 6))].sort() : [];
   return days.length ? days : null;
@@ -85,6 +114,8 @@ const IC = {
   reopen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg>',
   minus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+  pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4zM12 15v6"/></svg>',
+  archive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/></svg>',
   repeat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M17 3l3 3-3 3M4 11V9a3 3 0 0 1 3-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 0 1-3 3H4"/></svg>'
 };
 const iconBtn = (act, icon, label, data = '') => `<button class="icon" data-act="${act}" ${data} aria-label="${esc(label)}" title="${esc(label)}">${IC[icon]}</button>`;
@@ -114,8 +145,6 @@ function normalize(s) {
     // Old data had one `period`; now it is a list of `periods`.
     if (days) t.repeat = { days, periods: cleanPeriods(t.repeat.periods || [t.repeat.period], 'morning') }; else delete t.repeat;
     if (!Array.isArray(t.subtopics)) { t.subtopics = []; return; }
-  pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4zM12 15v6"/></svg>',
-  archive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/></svg>',
     t.subtopics = t.subtopics.map(sub => {
       if (typeof sub === 'string') { ui.migrated = true; return { text: sub, done: false }; }
       const o = { text: String((sub && sub.text) || ''), done: !!(sub && sub.done) };
@@ -124,6 +153,8 @@ function normalize(s) {
       if (sub.doneOn) o.doneOn = String(sub.doneOn);
       if (sub.reopened) o.reopened = true;
       if (sub.held && o.done) o.held = true;
+      const lv = Math.min(Math.max(Math.floor(Number(sub.level)) || 0, 0), MAX_LEVEL);
+      if (lv) o.level = lv;
       const d = cleanDays(sub.repeat);
       if (d) o.repeat = { days: d };
       return o;
@@ -220,7 +251,7 @@ function syncWeek(wk) {
   Object.values(latest).forEach(t => {
     if (!t.repeat || have.has(t.series)) return;
     ensureWeek(wk).tasks.push({ id: uid(), series: t.series, title: t.title,
-      subtopics: (t.subtopics || []).map(s => ({ text: s.text, done: false })),
+      subtopics: (t.subtopics || []).map(s => s.level ? { text: s.text, done: false, level: s.level } : { text: s.text, done: false }),
       description: t.description || '', notes: t.notes || '', objectiveId: t.objectiveId || null,
       repeat: { days: [...t.repeat.days], periods: [...t.repeat.periods] } });
     changed = true;
@@ -250,13 +281,14 @@ function syncSchedules() {
 }
 // Checking a whole task also checks its topics: one-time topics are checked and wait for
 // "Move checked to completed", repeating topics are done for that day only.
+function checkTopic(t, s, dk, now) {
+  const days = subDays(t, s);
+  if (days) { if (onDay(days, dk)) s.doneOn = dk; }
+  else if (!s.done) { s.done = true; s.doneAt = now; s.held = true; delete s.reopened; }
+}
 function completeTopics(t, dk) {
   const now = new Date().toISOString();
-  (t.subtopics || []).forEach(s => {
-    const days = subDays(t, s);
-    if (days) { if (onDay(days, dk)) s.doneOn = dk; }
-    else if (!s.done) { s.done = true; s.doneAt = now; s.held = true; delete s.reopened; }
-  });
+  (t.subtopics || []).forEach(s => checkTopic(t, s, dk, now));
 }
 
 function commit(fn, undoMsg) {
@@ -281,15 +313,27 @@ function taskDetail(t, wk, readOnlyDay, noDone) {
   const list = t.subtopics || [];
   const today = dayKey(new Date());
   const repMark = s => { const d = subDays(t, s); return d ? `<span class="rep-mark" title="Repeats: ${esc(repeatLabel(d))}">${IC.repeat}</span>` : ''; };
-  const box = (s, i, done) => readOnlyDay
-    ? `<span class="check sm ro ${subDays(t, s) ? 'sched' : ''}" aria-hidden="true">${done ? '✓' : ''}</span>`
-    : `<button class="check sm ${subDays(t, s) ? 'sched' : ''}" data-act="toggle-sub" data-wk="${esc(wk)}" data-id="${esc(t.id)}" data-i="${i}" aria-pressed="${done}" aria-label="Done: ${esc(s.text)}">${done ? '✓' : ''}</button>`;
+  const dk = readOnlyDay || today;
+  // A parent topic (one with topics under it) stands out and shows how many of its children are done.
+  const isParent = i => descendants(list, i).length > 0;
+  const kidsCount = i => {
+    const kids = childrenOf(list, i).filter(j => { const d = subDays(t, list[j]); return !d || onDay(d, dk); });
+    return kids.length ? `<span class="pc">${kids.filter(j => subDone(t, list[j], dk)).length}/${kids.length}</span>` : '';
+  };
+  const box = (s, i, done) => {
+    const cls = `check sm ${subDays(t, s) ? 'sched' : ''} ${isParent(i) ? 'parent' : ''}`;
+    return readOnlyDay
+      ? `<span class="${cls} ro" aria-hidden="true">${done ? '✓' : ''}</span>`
+      : `<button class="${cls}" data-act="toggle-sub" data-wk="${esc(wk)}" data-id="${esc(t.id)}" data-i="${i}" aria-pressed="${done}" aria-label="Done: ${esc(s.text)}">${done ? '✓' : ''}</button>`;
+  };
+  // One row of the list. `extra` = more classes (done, reopened).
+  const row = (s, i, done, extra) => `<li class="${extra} ${isParent(i) ? 'parent' : ''} ${lvl(s) ? 'child' : ''}" style="--lv:${lvl(s)}">${box(s, i, done)}<span class="t">${esc(s.text)}</span>${isParent(i) ? kidsCount(i) : ''}${repMark(s)}</li>`;
   let subs = '';
   if (readOnlyDay) {
     const doneCount = list.filter(s => subDone(t, s, readOnlyDay)).length;
     subs = list.length ? `<p class="subs-count">Subtopics ${doneCount}/${list.length}</p><ul class="subs">${list.map((s, i) => {
       const done = subDone(t, s, readOnlyDay);
-      return `<li class="${done ? 'done' : ''}">${box(s, i, done)}<span>${esc(s.text)}</span>${repMark(s)}</li>`; }).join('')}</ul>` : '';
+      return row(s, i, done, done ? 'done' : ''); }).join('')}</ul>` : '';
   } else {
     const rows = list.map((s, i) => ({ s, i, days: subDays(t, s) }));
     // A checked one-time topic stays here (held) until you move it to "Topics completed".
@@ -303,7 +347,7 @@ function taskDetail(t, wk, readOnlyDay, noDone) {
     subs = total ? `<p class="subs-count">Subtopics ${doneCount}/${total}</p>` : '';
     if (shown.length) subs += `<ul class="subs">${shown.map(x => {
       const { s, i } = x, done = isDone(x);
-      return `<li class="${done ? 'done' : ''} ${s.reopened ? 'reopened' : ''}">${box(s, i, done)}<span>${esc(s.text)}</span>${repMark(s)}</li>`; }).join('')}</ul>`;
+      return row(s, i, done, `${done ? 'done' : ''} ${s.reopened ? 'reopened' : ''}`); }).join('')}</ul>`;
     else if (completed) subs += `<p class="small muted">All topics are completed. Open <strong>+</strong> to see them.</p>`;
     if (held) subs += `<button class="btn ghost sm move-done" data-act="move-done" data-wk="${esc(wk)}" data-id="${esc(t.id)}">${IC.next}Move checked to completed</button>`;
     if (otherDays) subs += `<p class="small muted rep-note">${otherDays} repeating ${otherDays === 1 ? 'topic is' : 'topics are'} not for today.</p>`;
@@ -545,50 +589,6 @@ function vIdeas() {
   </div>`;
 }
 
-const HISTORY_DAYS = 14; // days shown before "Show all"
-function vSettings() {
-  const groups = historyGroups();
-  const total = groups.reduce((n, g) => n + g.items.length, 0);
-  const shown = ui.historyAll ? groups : groups.slice(0, HISTORY_DAYS);
-  const today = dayKey(new Date());
-  const period = ps => ps ? periodsLabel(ps) : 'Weekly sprint'; // no periods = completed with the weekly button
-  const time = iso => iso ? new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
-  const day = g => {
-    const [y, m, dd] = g.dk.split('-').map(Number), date = new Date(y, m - 1, dd);
-    return `<section class="log-day">
-      <h3>${g.dk === today ? 'Today' : esc(fmtDay(date))} <span class="muted small">${g.items.length} done</span></h3>
-      <div class="week-list">${g.items.map(i => `<details data-key="hist-${g.dk}-${esc(i.taskId)}"><summary>${esc(i.task.title)}<span class="log-meta">${objTag(i.task)}<span class="tag">${esc(period(i.periods))}${i.doneAt ? ' · ' + esc(time(i.doneAt)) : ''}</span></span></summary>
-        <div class="task-more">${taskDetail(i.task, weekOfDay(g.dk), g.dk) || '<p class="small muted">No details.</p>'}</div></details>`).join('')}</div>
-    </section>`;
-  };
-  const history = groups.length
-    ? `${shown.map(day).join('')}${groups.length > shown.length ? `<button class="btn ghost" data-act="history-all">Show all ${groups.length} days</button>` : ''}`
-    : '<div class="empty"><p>Nothing here yet. When you check a task as done in your daily sprint, it shows up here.</p></div>';
-  const where = ui.storeLabel === 'Saved on this PC'
-    ? 'Your data is the file <strong>data/ultron.json</strong> in the Ultron folder. The first version of each day is copied to <strong>data/backups</strong>.'
-    : esc(ui.storeLabel || 'Unknown') + '.';
-  return `<div class="page-head"><div><h1>Settings</h1><p class="muted">Things you need now and then, kept away from your daily screens.</p></div></div>
-  <div class="settings">
-    <section class="panel" aria-labelledby="hist-h">
-      <div class="panel-head"><h2 id="hist-h">History</h2><span class="muted small">${total} completed ${total === 1 ? 'task' : 'tasks'}</span></div>
-      <p class="small muted" style="margin-bottom:6px">Every task you finished. Checked in the daily sprint: it leaves the dashboard and the sprints the day after.
-        Marked with <strong>Complete</strong> in the weekly sprint: it leaves at once.
-        Finished one by mistake? Uncheck it in the <a href="#today">Daily sprint</a>, or use <strong>Reopen</strong> in the <a href="#week">Weekly sprint</a>.</p>
-      ${history}
-    </section>
-    <section class="panel"><h2 style="margin-bottom:10px">Your data</h2><p class="small">${where}</p></section>
-  </div>`;
-}
-
-/* ---------- render ---------- */
-function render(viewChanged) {
-  if (state && syncSchedules()) Store.save(state); // a new day or week may bring repeating tasks
-  const v = $('#view');
-  const keep = {};
-  if (!viewChanged) v.querySelectorAll('input[id]:not([type=radio]),textarea[id]').forEach(el => { if (el.value) keep[el.id] = el.value; });
-  const focusId = !viewChanged && document.activeElement && document.activeElement.id;
-  // Fold-out sections (<details>) that were open stay open after the redraw.
-  const openKeys = viewChanged ? [] : [...v.querySelectorAll('details[data-key][open]')].map(d => d.dataset.key);
 /* ---------- brainstorm ---------- */
 // Color dots (radio buttons named "color"), used in the "New idea" box and in the Edit pop-up.
 const colorPicker = sel => `<div class="dots" role="radiogroup" aria-label="Card color">${BCOLORS.map(([k, name, hex]) =>
@@ -636,6 +636,50 @@ function brainForm(b) {
     onSave: v => commit(() => Object.assign(b, { title: v.title, content: (v.content || '').trim(), color: bcolor(v.color)[0] })) });
 }
 
+const HISTORY_DAYS = 14; // days shown before "Show all"
+function vSettings() {
+  const groups = historyGroups();
+  const total = groups.reduce((n, g) => n + g.items.length, 0);
+  const shown = ui.historyAll ? groups : groups.slice(0, HISTORY_DAYS);
+  const today = dayKey(new Date());
+  const period = ps => ps ? periodsLabel(ps) : 'Weekly sprint'; // no periods = completed with the weekly button
+  const time = iso => iso ? new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+  const day = g => {
+    const [y, m, dd] = g.dk.split('-').map(Number), date = new Date(y, m - 1, dd);
+    return `<section class="log-day">
+      <h3>${g.dk === today ? 'Today' : esc(fmtDay(date))} <span class="muted small">${g.items.length} done</span></h3>
+      <div class="week-list">${g.items.map(i => `<details data-key="hist-${g.dk}-${esc(i.taskId)}"><summary>${esc(i.task.title)}<span class="log-meta">${objTag(i.task)}<span class="tag">${esc(period(i.periods))}${i.doneAt ? ' · ' + esc(time(i.doneAt)) : ''}</span></span></summary>
+        <div class="task-more">${taskDetail(i.task, weekOfDay(g.dk), g.dk) || '<p class="small muted">No details.</p>'}</div></details>`).join('')}</div>
+    </section>`;
+  };
+  const history = groups.length
+    ? `${shown.map(day).join('')}${groups.length > shown.length ? `<button class="btn ghost" data-act="history-all">Show all ${groups.length} days</button>` : ''}`
+    : '<div class="empty"><p>Nothing here yet. When you check a task as done in your daily sprint, it shows up here.</p></div>';
+  const where = ui.storeLabel === 'Saved on this PC'
+    ? 'Your data is the file <strong>data/ultron.json</strong> in the Ultron folder. The first version of each day is copied to <strong>data/backups</strong>.'
+    : esc(ui.storeLabel || 'Unknown') + '.';
+  return `<div class="page-head"><div><h1>Settings</h1><p class="muted">Things you need now and then, kept away from your daily screens.</p></div></div>
+  <div class="settings">
+    <section class="panel" aria-labelledby="hist-h">
+      <div class="panel-head"><h2 id="hist-h">History</h2><span class="muted small">${total} completed ${total === 1 ? 'task' : 'tasks'}</span></div>
+      <p class="small muted" style="margin-bottom:6px">Every task you finished. Checked in the daily sprint: it leaves the dashboard and the sprints the day after.
+        Marked with <strong>Complete</strong> in the weekly sprint: it leaves at once.
+        Finished one by mistake? Uncheck it in the <a href="#today">Daily sprint</a>, or use <strong>Reopen</strong> in the <a href="#week">Weekly sprint</a>.</p>
+      ${history}
+    </section>
+    <section class="panel"><h2 style="margin-bottom:10px">Your data</h2><p class="small">${where}</p></section>
+  </div>`;
+}
+
+/* ---------- render ---------- */
+function render(viewChanged) {
+  if (state && syncSchedules()) Store.save(state); // a new day or week may bring repeating tasks
+  const v = $('#view');
+  const keep = {};
+  if (!viewChanged) v.querySelectorAll('input[id]:not([type=radio]),textarea[id]').forEach(el => { if (el.value) keep[el.id] = el.value; });
+  const focusId = !viewChanged && document.activeElement && document.activeElement.id;
+  // Fold-out sections (<details>) that were open stay open after the redraw.
+  const openKeys = viewChanged ? [] : [...v.querySelectorAll('details[data-key][open]')].map(d => d.dataset.key);
   v.innerHTML = { dashboard: vDashboard, objectives: vObjectives, week: vWeek, today: vToday, ideas: vIdeas, brainstorm: vBrainstorm, settings: vSettings }[ui.view]();
   Object.entries(keep).forEach(([id, val]) => { const el = document.getElementById(id); if (el) el.value = val; });
   v.querySelectorAll('details[data-key]').forEach(d => { if (openKeys.includes(d.dataset.key)) d.open = true; });
@@ -751,7 +795,7 @@ function taskForm(t, day) {
   const objs = state.objectives.map(o => [o.id, `${o.level === 'big' ? 'Big' : 'Main'}: ${o.title}`]);
   const fields = [
     { key: 'title', label: 'Task title', required: true, max: 140 },
-    { key: 'subtopics', label: 'Subtopics', hint: 'one per line', type: 'textarea', rows: 3 },
+    { key: 'subtopics', label: 'Subtopics', hint: 'one per line · # topic, ## sub-topic, ### deeper…', type: 'textarea', rows: 4 },
     { key: 'description', label: 'Brief description', type: 'textarea', rows: 2 },
     { key: 'notes', label: 'Important notes', hint: 'optional', type: 'textarea', rows: 2 },
     { key: 'objectiveId', label: 'Objective', hint: 'optional', type: 'select', options: [['', 'None'], ...objs] }
@@ -761,15 +805,18 @@ function taskForm(t, day) {
   openForm({
     title: t ? 'Edit task' : day ? `New task for ${fmt(day, { weekday: 'long', month: 'short', day: 'numeric' })}` : `New task for ${weekLabel(ui.weekDate).split(':')[0]}`,
     fields,
-    values: t ? { ...t, subtopics: (t.subtopics || []).map(s => s.text).join('\n') } : {},
+    values: t ? { ...t, subtopics: topicsText(t.subtopics || []) } : {},
     submit: t ? 'Save' : 'Add task',
     check: fd => day && !fd.getAll('periods').length ? NO_PERIOD : '',
     onSave: (v, fd) => commit(() => {
       // A subtopic whose text did not change keeps its check, its place in "Topics completed" and its schedule.
+      // Its level (# / ## / ###…) always follows what you typed.
       const old = ((t && t.subtopics) || []).slice();
-      const subtopics = lines(v.subtopics).map(text => {
+      const subtopics = parseTopics(v.subtopics).map(({ text, level }) => {
         const k = old.findIndex(s => s.text === text);
-        return k >= 0 ? old.splice(k, 1)[0] : { text, done: false };
+        const s = k >= 0 ? old.splice(k, 1)[0] : { text, done: false };
+        if (level) s.level = level; else delete s.level;
+        return s;
       });
       const data = { title: v.title, subtopics, description: v.description.trim(), notes: v.notes.trim(), objectiveId: v.objectiveId || null };
       if (t) { Object.assign(findTask(wk, t.id), data); return; }
@@ -827,6 +874,7 @@ function copyTask(t) {
       if (o.done && s.doneAt) o.doneAt = s.doneAt;
       if (o.done && s.held) o.held = true;
       if (s.repeat) o.repeat = { days: [...s.repeat.days] };
+      if (s.level) o.level = s.level;
       return o;
     }),
     description: t.description || '', notes: t.notes || '',
@@ -1005,12 +1053,14 @@ const actions = {
   // A one-time topic, when checked, stays in the list (held) until "Move checked to completed".
   // Unchecked inside "Topics completed", it comes back to the list highlighted.
   // A repeating topic is checked for today only.
+  // Checking a parent topic also checks all the topics under it. Unchecking it leaves them as they are.
   'toggle-sub': b => {
-    const t = findTask(b.dataset.wk, b.dataset.id), s = t && t.subtopics[+b.dataset.i];
+    const i = +b.dataset.i, t = findTask(b.dataset.wk, b.dataset.id), s = t && t.subtopics[i];
     if (!s) return;
     const today = dayKey(new Date());
-    if (subDays(t, s)) { commit(() => { if (s.doneOn === today) delete s.doneOn; else s.doneOn = today; }); return; }
-    if (!s.done) { commit(() => { s.done = true; s.doneAt = new Date().toISOString(); s.held = true; delete s.reopened; }); return; }
+    const check = () => { const now = new Date().toISOString(); [i, ...descendants(t.subtopics, i)].forEach(j => checkTopic(t, t.subtopics[j], today, now)); };
+    if (subDays(t, s)) { commit(() => { if (s.doneOn === today) delete s.doneOn; else check(); }); return; }
+    if (!s.done) { commit(check); return; }
     if (s.held) { commit(() => { s.done = false; delete s.doneAt; delete s.held; }); return; } // unchecked before moving it
     commit(() => { s.done = false; delete s.doneAt; s.reopened = true; });
     toast(`"${s.text}" is back in the list.`);
@@ -1126,7 +1176,25 @@ document.addEventListener('submit', e => {
     f.reset();
     commit(() => { state.improvements.push({ id: uid(), title: v.title, problem: v.problem.trim(), priority: v.priority || 'medium', proposal: (v.proposal || '').trim(), done: false, created: new Date().toISOString() }); });
     toast(`Saved "${v.title}".`);
+  } else if (f.dataset.form === 'brain') {
+    if (!v.title) { const er = $('#brain-err'); er.textContent = 'Please write a title.'; er.hidden = false; $('#brain-title').focus(); return; }
+    const content = (v.content || '').trim();
+    f.reset();
+    ui.brainColor = 'gray';
+    commit(() => { state.brainstorms.push({ id: uid(), title: v.title, content, color: bcolor(v.color)[0], pinned: false, archived: false, created: new Date().toISOString() }); });
+    toast(`Saved "${v.title}".`);
+    const t = $('#brain-title'); if (t) t.focus();
   }
+});
+// Brainstorm: the search box filters the cards as you type; the chosen color is kept if the page redraws.
+document.addEventListener('input', e => {
+  if (e.target.id === 'brain-search') { ui.brainSearch = e.target.value; const r = $('#brain-results'); if (r) r.innerHTML = brainResults(); }
+  if (e.target.name === 'color' && e.target.closest('[data-form="brain"]')) ui.brainColor = e.target.value;
+});
+// Ctrl + Enter in the "New idea" box saves it.
+document.addEventListener('keydown', e => {
+  const f = e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.closest && e.target.closest('form[data-form="brain"]');
+  if (f) { e.preventDefault(); f.requestSubmit(); }
 });
 
 /* ---------- save status & boot ---------- */
@@ -1174,21 +1242,3 @@ setInterval(() => {
   }
 })();
 }
-  } else if (f.dataset.form === 'brain') {
-    if (!v.title) { const er = $('#brain-err'); er.textContent = 'Please write a title.'; er.hidden = false; $('#brain-title').focus(); return; }
-    const content = (v.content || '').trim();
-    f.reset();
-    ui.brainColor = 'gray';
-    commit(() => { state.brainstorms.push({ id: uid(), title: v.title, content, color: bcolor(v.color)[0], pinned: false, archived: false, created: new Date().toISOString() }); });
-    toast(`Saved "${v.title}".`);
-    const t = $('#brain-title'); if (t) t.focus();
-// Brainstorm: the search box filters the cards as you type; the chosen color is kept if the page redraws.
-document.addEventListener('input', e => {
-  if (e.target.id === 'brain-search') { ui.brainSearch = e.target.value; const r = $('#brain-results'); if (r) r.innerHTML = brainResults(); }
-  if (e.target.name === 'color' && e.target.closest('[data-form="brain"]')) ui.brainColor = e.target.value;
-});
-// Ctrl + Enter in the "New idea" box saves it.
-document.addEventListener('keydown', e => {
-  const f = e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.closest && e.target.closest('form[data-form="brain"]');
-  if (f) { e.preventDefault(); f.requestSubmit(); }
-});

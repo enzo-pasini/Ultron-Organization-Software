@@ -102,6 +102,12 @@ input:focus,textarea:focus,select:focus{border-color:var(--red);box-shadow:var(-
 .item-body{flex:1}
 .check{flex:none;display:grid;place-items:center;width:26px;height:26px;margin-top:1px;border:1.5px solid var(--muted);border-radius:6px;background:none;color:#fff;font-weight:700;cursor:pointer}
 .check[aria-pressed=true]{background:var(--red);border-color:var(--red)}
+/* The ✓ is drawn with CSS (a turned corner), so it sits exactly in the middle of every box.
+   The ✓ text stays in the HTML only to say "done"; font-size:0 hides it. */
+.check{position:relative;padding:0;font-size:0!important;line-height:0}
+/* Placed at the exact middle of the box; -70% (not -50%) lifts it a little, because the corner of a ✓ hangs low. */
+.check:not(:empty)::after{content:"";position:absolute;left:50%;top:50%;box-sizing:border-box;width:7px;height:12px;border:solid currentColor;border-width:0 2px 2px 0;transform:translate(-50%,-70%) rotate(45deg)}
+.check.sm:not(:empty)::after{width:5px;height:9px;border-width:0 1.75px 1.75px 0}
 @media (pointer:coarse){.check{width:34px;height:34px}}
 .check.sm{width:20px;height:20px;margin-top:2px;border-radius:5px;font-size:12px}
 @media (pointer:coarse){.check.sm{width:30px;height:30px}}
@@ -183,12 +189,6 @@ input:focus,textarea:focus,select:focus{border-color:var(--red);box-shadow:var(-
 details.done-list{margin-top:18px;border-top:1px solid var(--line);padding-top:12px}
 details.done-list summary{cursor:pointer;color:var(--muted);font-weight:600;min-height:32px}
 
-/* settings & history */
-.top .gear{width:44px;height:44px;border-color:var(--line)}
-.top .gear svg{width:20px;height:20px}
-.gear[aria-current=page]{color:#fff;border-color:var(--red);box-shadow:var(--glow)}
-.archived-note{margin-top:12px}
-.settings{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:20px;align-items:start}
 /* brainstorm */
 .brain-new{display:grid;gap:10px;margin-bottom:24px}
 .brain-new-foot{justify-content:space-between}
@@ -212,6 +212,12 @@ details .brain-grid{margin-top:12px}
 .bcard-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto;font-size:13px;color:var(--muted)}
 .bcard-foot .row{gap:2px}
 
+/* settings & history */
+.top .gear{width:44px;height:44px;border-color:var(--line)}
+.top .gear svg{width:20px;height:20px}
+.gear[aria-current=page]{color:#fff;border-color:var(--red);box-shadow:var(--glow)}
+.archived-note{margin-top:12px}
+.settings{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:20px;align-items:start}
 .log-day{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
 .log-day h3{display:flex;align-items:baseline;gap:10px;margin-bottom:10px}
 .log-day h3 span{font-family:"Inter",sans-serif;font-weight:500}
@@ -302,3 +308,19 @@ div.rep .days span{min-height:36px;padding:0 10px}
 
 /* "Move checked to completed": confirms that checked topics go to the + section */
 .move-done{margin-top:8px}
+
+/* nested topics: "# topic", "## sub-topic", "### deeper"…
+   Each level moves 22px right; a thin line on the left ties children to their parent. */
+.subs{gap:0}
+.subs li{padding:2px 0;margin-left:calc(var(--lv,0) * 22px)}
+.subs li.child{padding-left:10px;border-left:1px solid var(--line)}
+.subs li.reopened{margin-left:calc(var(--lv,0) * 22px - 8px)}
+.subs li.parent{margin-top:4px}
+.subs li.parent:first-child{margin-top:0}
+.subs li.parent>.t{font-weight:600;color:#fff}
+.subs li.parent .pc{flex:none;align-self:center;padding:0 6px;border:1px solid var(--line);border-radius:5px;color:var(--muted);font-size:12px;line-height:18px}
+.subs li.done .pc{text-decoration:none}
+/* The parent's box: white outline; when done, dark inside with a red ✓ */
+.check.parent{border:2px solid var(--ink)}
+.check.parent[aria-pressed=true],.check.parent.sched[aria-pressed=true]{background:#000;border-color:#fff;color:var(--red2)}
+.check.parent.sm:not(:empty)::after{border-width:0 2px 2px 0}
