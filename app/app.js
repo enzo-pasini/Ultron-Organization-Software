@@ -373,7 +373,7 @@ function topicsCompleted(t, wk) {
 function taskActs(t, wk) {
   const n = completedTopics(t).length;
   const open = ui.openDone.has(doneKey(wk, t));
-  const plus = n || open ? `<button class="icon plus-btn" data-act="toggle-done" data-wk="${esc(wk)}" data-id="${esc(t.id)}" aria-expanded="${open}" aria-controls="td-${esc(t.id)}" aria-label="Topics completed (${n})" title="Topics completed (${n})">${IC[open ? 'minus' : 'plus']}<span class="n">${n}</span></button>` : '';
+  const plus = n || open ? `<button class="icon plus-btn" data-act="toggle-done" data-wk="${esc(wk)}" data-id="${esc(t.id)}" aria-expanded="${open}" aria-controls="td-${esc(t.id)}" aria-label="Topics completed (${n})" title="Topics completed (${n})">${IC[open ? 'minus' : 'plus']}</button>` : '';
   const sched = `<button class="icon ${t.repeat || (t.subtopics || []).some(s => s.repeat) ? 'on' : ''}" data-act="schedule-task" data-wk="${esc(wk)}" data-id="${esc(t.id)}" aria-label="Schedule" title="${t.repeat ? 'Repeats: ' + esc(repeatLabel(t.repeat.days)) : 'Schedule'}">${IC.clock}</button>`;
   return plus + sched;
 }

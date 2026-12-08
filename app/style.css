@@ -230,8 +230,6 @@ details .brain-grid{margin-top:12px}
 .item-head strong{flex:1;padding-top:3px}
 .item-head .acts{margin:-4px -6px -4px 0}
 .icon.on{color:var(--red2)}
-.plus-btn{width:auto;min-width:34px;padding:0 6px;display:inline-flex;align-items:center;gap:2px}
-.plus-btn .n{font:600 12px "Inter",sans-serif}
 .plus-btn[aria-expanded=true]{color:#fff;border-color:var(--red);box-shadow:var(--glow)}
 .check.sched{border-color:var(--ink)}
 .check.sched[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)} /* silver: a repeating topic */
