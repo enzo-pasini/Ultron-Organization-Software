@@ -189,6 +189,29 @@ details.done-list summary{cursor:pointer;color:var(--muted);font-weight:600;min-
 .gear[aria-current=page]{color:#fff;border-color:var(--red);box-shadow:var(--glow)}
 .archived-note{margin-top:12px}
 .settings{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:20px;align-items:start}
+/* brainstorm */
+.brain-new{display:grid;gap:10px;margin-bottom:24px}
+.brain-new-foot{justify-content:space-between}
+.brain-new-foot .err{flex:1;margin:0}
+.dots{display:flex;gap:8px;flex-wrap:wrap}
+.dots label{display:inline-flex;cursor:pointer}
+.dots input{position:absolute;opacity:0;width:1px;height:1px}
+.dots span{width:26px;height:26px;border-radius:50%;background:var(--c);border:2px solid var(--bg);box-shadow:0 0 0 1px var(--line)}
+.dots input:checked+span{box-shadow:0 0 0 2px #fff}
+.dots input:focus-visible+span{outline:2px solid var(--red2);outline-offset:3px}
+@media (pointer:coarse){.dots span{width:34px;height:34px}}
+.brain-bar input{width:min(280px,100%)}
+.brain-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;align-items:start}
+details .brain-grid{margin-top:12px}
+.bcard{display:flex;flex-direction:column;gap:8px;padding:14px 16px;background:var(--panel);border:1px solid var(--line);border-top:4px solid var(--c);border-radius:var(--r);background-image:linear-gradient(color-mix(in srgb,var(--c) 9%,transparent),transparent 70%)}
+.bcard.pinned{border-color:var(--c);border-top-width:4px}
+.bcard-head{display:flex;align-items:flex-start;gap:8px}
+.bcard-head h3{flex:1;font-size:21px;overflow-wrap:anywhere;padding-top:4px}
+.bcard .pin[aria-pressed=true]{color:#fff;background:color-mix(in srgb,var(--c) 35%,transparent)}
+.bcard-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;line-height:1.5}
+.bcard-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto;font-size:13px;color:var(--muted)}
+.bcard-foot .row{gap:2px}
+
 .log-day{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
 .log-day h3{display:flex;align-items:baseline;gap:10px;margin-bottom:10px}
 .log-day h3 span{font-family:"Inter",sans-serif;font-weight:500}

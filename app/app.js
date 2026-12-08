@@ -1,6 +1,7 @@
 /* Ultron app logic: state, views and actions.
    Data shape (saved as one JSON object):
-   { version, meta, areas[], objectives[], weeks{ "2026-W49": {tasks[]} }, days{ "2026-12-02": {items[]} }, improvements[] }
+   { version, meta, areas[], objectives[], weeks{ "2026-W49": {tasks[]} }, days{ "2026-12-02": {items[]} }, improvements[], brainstorms[] }
+   A brainstorm idea is { id, title, content, color, pinned, archived, created }.
    A day item is { taskId, periods: ['morning', 'night'], done, doneAt? }: one task can be planned for several
    times of day (it is done once, and then it is done in all of them). A task may have completedAt (the weekly "Complete" button). The done items of all days ARE the history log:
    nothing is copied, Settings → History just reads them.
@@ -69,7 +70,10 @@ function cleanDays(r) {
   const days = r && Array.isArray(r.days) ? [...new Set(r.days.map(Number).filter(n => n >= 0 && n <= 6))].sort() : [];
   return days.length ? days : null;
 }
-const VIEWS = ['dashboard', 'objectives', 'week', 'today', 'ideas', 'settings'];
+const VIEWS = ['dashboard', 'objectives', 'week', 'today', 'ideas', 'brainstorm', 'settings'];
+// Brainstorm card colors: [key, name, color]. The first one is the default.
+const BCOLORS = [['gray', 'Gray', '#8A9099'], ['red', 'Red', '#E10600'], ['yellow', 'Yellow', '#F5B700'], ['green', 'Green', '#2FBF71'], ['blue', 'Blue', '#3B82F6'], ['purple', 'Purple', '#A855F7']];
+const bcolor = k => (BCOLORS.find(c => c[0] === k) || BCOLORS[0]);
 
 const IC = {
   edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
@@ -87,10 +91,10 @@ const iconBtn = (act, icon, label, data = '') => `<button class="icon" data-act=
 
 /* ---------- state ---------- */
 let state = null;
-const ui = { view: 'dashboard', openBacklog: new Set(), openDone: new Set(), weekDate: new Date(), dayDate: new Date(), undo: null, focusIdea: false, today: dayKey(new Date()), historyAll: false, storeLabel: '' };
+const ui = { view: 'dashboard', openBacklog: new Set(), openDone: new Set(), weekDate: new Date(), dayDate: new Date(), undo: null, focusIdea: false, today: dayKey(new Date()), historyAll: false, storeLabel: '', brainSearch: '', brainColor: 'gray' };
 
 function emptyState() {
-  return { version: 1, meta: { starterNote: true }, areas: [], objectives: [], weeks: {}, days: {}, improvements: [] };
+  return { version: 1, meta: { starterNote: true }, areas: [], objectives: [], weeks: {}, days: {}, improvements: [], brainstorms: [] };
 }
 function normalize(s) {
   const e = emptyState();
@@ -110,6 +114,8 @@ function normalize(s) {
     // Old data had one `period`; now it is a list of `periods`.
     if (days) t.repeat = { days, periods: cleanPeriods(t.repeat.periods || [t.repeat.period], 'morning') }; else delete t.repeat;
     if (!Array.isArray(t.subtopics)) { t.subtopics = []; return; }
+  pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4zM12 15v6"/></svg>',
+  archive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/></svg>',
     t.subtopics = t.subtopics.map(sub => {
       if (typeof sub === 'string') { ui.migrated = true; return { text: sub, done: false }; }
       const o = { text: String((sub && sub.text) || ''), done: !!(sub && sub.done) };
@@ -135,7 +141,11 @@ function normalize(s) {
     objectives,
     weeks,
     days,
-    improvements: Array.isArray(s.improvements) ? s.improvements : []
+    improvements: Array.isArray(s.improvements) ? s.improvements : [],
+    brainstorms: (Array.isArray(s.brainstorms) ? s.brainstorms : []).filter(b => b && b.id).map(b => ({
+      id: String(b.id), title: String(b.title || ''), content: String(b.content || ''), color: bcolor(b.color)[0],
+      pinned: !!b.pinned, archived: !!b.archived, created: String(b.created || new Date().toISOString())
+    }))
   };
 }
 // Starter content comes from the examples in Enzo's own project brief.
@@ -579,7 +589,54 @@ function render(viewChanged) {
   const focusId = !viewChanged && document.activeElement && document.activeElement.id;
   // Fold-out sections (<details>) that were open stay open after the redraw.
   const openKeys = viewChanged ? [] : [...v.querySelectorAll('details[data-key][open]')].map(d => d.dataset.key);
-  v.innerHTML = { dashboard: vDashboard, objectives: vObjectives, week: vWeek, today: vToday, ideas: vIdeas, settings: vSettings }[ui.view]();
+/* ---------- brainstorm ---------- */
+// Color dots (radio buttons named "color"), used in the "New idea" box and in the Edit pop-up.
+const colorPicker = sel => `<div class="dots" role="radiogroup" aria-label="Card color">${BCOLORS.map(([k, name, hex]) =>
+  `<label title="${name}"><input type="radio" name="color" value="${k}" ${k === sel ? 'checked' : ''} aria-label="${name}"><span style="--c:${hex}"></span></label>`).join('')}</div>`;
+const brainText = b => (b.title + '\n' + b.content).toLowerCase();
+// The cards that match the search box. Pinned ideas come first, then the newest.
+function brainResults() {
+  const q = ui.brainSearch.trim().toLowerCase();
+  const found = state.brainstorms.filter(b => !q || brainText(b).includes(q))
+    .sort((a, b) => (b.pinned - a.pinned) || b.created.localeCompare(a.created));
+  const active = found.filter(b => !b.archived), archived = found.filter(b => b.archived);
+  const card = b => `<article class="bcard ${b.pinned ? 'pinned' : ''}" style="--c:${bcolor(b.color)[2]}">
+    <div class="bcard-head"><h3>${esc(b.title)}</h3>
+      ${b.archived ? '' : `<button class="icon pin" data-act="brain-pin" data-id="${esc(b.id)}" aria-pressed="${b.pinned}" aria-label="${b.pinned ? 'Unpin' : 'Pin to top'}" title="${b.pinned ? 'Unpin' : 'Pin to top'}">${IC.pin}</button>`}</div>
+    ${b.content ? `<p class="bcard-text">${esc(b.content)}</p>` : ''}
+    <div class="bcard-foot"><span>${esc(fmt(new Date(b.created), { month: 'short', day: 'numeric', year: 'numeric' }))}</span>
+      <span class="row">${iconBtn('brain-edit', 'edit', 'Edit', `data-id="${esc(b.id)}"`)}${b.archived
+        ? iconBtn('brain-archive', 'reopen', 'Bring back', `data-id="${esc(b.id)}"`)
+        : iconBtn('brain-archive', 'archive', 'Archive', `data-id="${esc(b.id)}"`)}${iconBtn('brain-del', 'del', 'Delete', `data-id="${esc(b.id)}"`)}</span></div>
+  </article>`;
+  const none = !state.brainstorms.some(b => !b.archived)
+    ? '<div class="empty"><p>No ideas yet. Write your first one above.</p></div>'
+    : '<div class="empty"><p>No idea matches your search.</p></div>';
+  return `${active.length ? `<div class="brain-grid">${active.map(card).join('')}</div>` : none}
+    ${archived.length ? `<details class="done-list" data-key="brain-archived" ${q ? 'open' : ''}><summary>Archived (${archived.length})</summary>
+      <div class="brain-grid">${archived.map(card).join('')}</div></details>` : ''}`;
+}
+function vBrainstorm() {
+  const n = state.brainstorms.filter(b => !b.archived).length;
+  return `<div class="page-head"><div><h1>Brainstorm</h1><p class="muted">Any idea that comes to your mind. Write it down, then forget about it.</p></div></div>
+  <form class="panel brain-new" data-form="brain" novalidate>
+    <input id="brain-title" name="title" maxlength="120" autocomplete="off" placeholder="Title *" aria-label="Title">
+    <textarea id="brain-content" name="content" rows="3" placeholder="Write your idea… (Ctrl + Enter saves)" aria-label="Content"></textarea>
+    <div class="row brain-new-foot">${colorPicker(ui.brainColor)}<p class="err small" id="brain-err" hidden></p><button class="btn red">Save idea</button></div>
+  </form>
+  <div class="panel-head brain-bar"><h2>Your ideas <span class="muted small">${n}</span></h2>
+    <input id="brain-search" type="search" placeholder="Search ideas" aria-label="Search ideas" value="${esc(ui.brainSearch)}" autocomplete="off"></div>
+  <div id="brain-results">${brainResults()}</div>`;
+}
+function brainForm(b) {
+  openForm({ title: 'Edit idea', values: b, fields: [
+    { key: 'title', label: 'Title', required: true, max: 120 },
+    { key: 'content', label: 'Content', type: 'textarea', rows: 8 },
+    { key: 'color', type: 'html', html: `<div class="field"><span class="field-label">Color</span>${colorPicker(b.color)}</div>` }],
+    onSave: v => commit(() => Object.assign(b, { title: v.title, content: (v.content || '').trim(), color: bcolor(v.color)[0] })) });
+}
+
+  v.innerHTML = { dashboard: vDashboard, objectives: vObjectives, week: vWeek, today: vToday, ideas: vIdeas, brainstorm: vBrainstorm, settings: vSettings }[ui.view]();
   Object.entries(keep).forEach(([id, val]) => { const el = document.getElementById(id); if (el) el.value = val; });
   v.querySelectorAll('details[data-key]').forEach(d => { if (openKeys.includes(d.dataset.key)) d.open = true; });
   if (focusId) { const el = document.getElementById(focusId); if (el) el.focus(); }
@@ -1000,7 +1057,15 @@ const actions = {
       { key: 'proposal', label: 'Proposed solution', hint: 'optional', type: 'textarea', rows: 2 }],
       onSave: v => commit(() => Object.assign(i, { title: v.title, problem: v.problem.trim(), priority: v.priority, proposal: v.proposal.trim() })) }); },
   'del-idea': b => { const i = state.improvements.find(x => x.id === b.dataset.id);
-    commit(() => { state.improvements = state.improvements.filter(x => x !== i); }, `Deleted "${i.title}".`); }
+    commit(() => { state.improvements = state.improvements.filter(x => x !== i); }, `Deleted "${i.title}".`); },
+  // brainstorm
+  'brain-pin': b => commit(() => { const x = state.brainstorms.find(y => y.id === b.dataset.id); x.pinned = !x.pinned; }),
+  'brain-edit': b => { const x = state.brainstorms.find(y => y.id === b.dataset.id); if (x) brainForm(x); },
+  'brain-archive': b => { const x = state.brainstorms.find(y => y.id === b.dataset.id);
+    if (x.archived) commit(() => { x.archived = false; });
+    else commit(() => { x.archived = true; x.pinned = false; }, `Archived "${x.title}".`); },
+  'brain-del': b => { const x = state.brainstorms.find(y => y.id === b.dataset.id);
+    commit(() => { state.brainstorms = state.brainstorms.filter(y => y !== x); }, `Deleted "${x.title}".`); }
 };
 
 document.addEventListener('click', e => {
@@ -1040,7 +1105,7 @@ document.addEventListener('submit', e => {
   const f = e.target;
   e.preventDefault();
   const v = Object.fromEntries(new FormData(f).entries());
-  Object.keys(v).forEach(k => { if (typeof v[k] === 'string' && !/subtopics|description|notes|problem|proposal/.test(k)) v[k] = v[k].trim(); });
+  Object.keys(v).forEach(k => { if (typeof v[k] === 'string' && !/subtopics|description|notes|problem|proposal|content/.test(k)) v[k] = v[k].trim(); });
   if (f.dataset.form === 'modal' && modalSave) {
     const missing = modalSave.fields.filter(x => x.required && !String(v[x.key] || '').trim());
     if (missing.length) { const er = $('#merr'); er.textContent = `Please fill in: ${missing.map(x => x.label).join(', ')}.`; er.hidden = false; return; }
@@ -1109,3 +1174,21 @@ setInterval(() => {
   }
 })();
 }
+  } else if (f.dataset.form === 'brain') {
+    if (!v.title) { const er = $('#brain-err'); er.textContent = 'Please write a title.'; er.hidden = false; $('#brain-title').focus(); return; }
+    const content = (v.content || '').trim();
+    f.reset();
+    ui.brainColor = 'gray';
+    commit(() => { state.brainstorms.push({ id: uid(), title: v.title, content, color: bcolor(v.color)[0], pinned: false, archived: false, created: new Date().toISOString() }); });
+    toast(`Saved "${v.title}".`);
+    const t = $('#brain-title'); if (t) t.focus();
+// Brainstorm: the search box filters the cards as you type; the chosen color is kept if the page redraws.
+document.addEventListener('input', e => {
+  if (e.target.id === 'brain-search') { ui.brainSearch = e.target.value; const r = $('#brain-results'); if (r) r.innerHTML = brainResults(); }
+  if (e.target.name === 'color' && e.target.closest('[data-form="brain"]')) ui.brainColor = e.target.value;
+});
+// Ctrl + Enter in the "New idea" box saves it.
+document.addEventListener('keydown', e => {
+  const f = e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.closest && e.target.closest('form[data-form="brain"]');
+  if (f) { e.preventDefault(); f.requestSubmit(); }
+});
