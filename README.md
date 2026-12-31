@@ -29,11 +29,39 @@ It was also a chance to explore two skills in a real project:
 
 ![How Ultron works: the browser talks to a local Python server, which reads and saves a JSON file and sends masked questions to the NVIDIA API](images/how-it-works.png)
 
+## FAQ
+
 ### Why a local server and no database?
 
 It was a choice for the **MVP**: one JSON file was enough for a single user, and it let me build and test the main features first.
 
 Moving to a **database** is already planned for the next versions. Only the server talks to the data file, so the pages should need few changes.
+
+### What makes Ultron different?
+
+Ultron was planned and built around **my personal preferences for organization**. It is a personal project, not a commercial product.
+
+**Highlights**
+
+- **Life goals always in sight:** a page for the big objectives of my life. I learned that writing them down and seeing them helps in hard or confusing moments: they remind me what I want, and not to give up
+- **Future automation** (planned): Ultron will become an **all-in-one organization software**, with an AI agent that answers my questions, manages my tasks and creates reports about my performance
+- **Clear view:** less clutter on the screen, so I see only what I need
+- **Week and day, my way:** plan the week first, then choose the tasks of the day
+- **Easy to continue:** each task can keep a "Where I stopped" note
+- **Adapts to my needs:** because it is a personal project, I am free to add any feature that fits the way I work
+
+**What the AI chat can do now** (read-only)
+
+- Give a briefing of a day or a week
+- Answer questions about tasks and goals
+- Suggest the next step, using my notes
+
+**Next big step: bring tools to the LLM (agent)** - planned
+
+- **Manage tasks:** create, edit, complete and delete them, always with my confirmation
+- **Review my work:** automatic daily and weekly summaries of what I finished
+- **Help me improve:** show where I went wrong and suggest changes
+- **Track time:** measure how long each task takes
 
 ## What I Developed & Learned
 
@@ -88,11 +116,13 @@ Ultron has a **simple base on purpose**: it runs on my computer, with no framewo
 | **Server** | Small local Python server | Access from other devices |
 | **Data** | One JSON file, with daily backups | Database |
 
-## Roadmap
+## Roadmap (Status of Project Now)
 
 - [x] **MVP:** objectives, weekly and daily sprints
 - [x] **Chat:** read-only, with privacy mask
-- [ ] **Chat actions:** create and edit tasks, with confirmation
+- [ ] **AI actions:** create, edit, complete and delete tasks, with confirmation
+- [ ] **AI reviews:** daily and weekly summaries, with suggestions to improve
+- [ ] **Time tracking:** how long each task takes
 - [ ] **Database:** replace the JSON file
 - [ ] **Phone version (PWA):** install it from the browser and sync with the computer
 - [ ] **Voice:** talk to the same chat
