@@ -5,3 +5,7 @@ __pycache__/
 
 # API keys
 .env
+
+# Private notes: only on this computer
+STATUS.md
+docs/LLM_PLAN.md
