@@ -10,14 +10,30 @@ A **personal organization app** for goals, weekly and daily tasks, and ideas, wi
 
 ## Why I Built It
 
+### Filter distractions to make decisions:
+
 We deal with a massive amount of information every day. I believe that **learning to filter it and remove distractions** is one of the most important skills today to make better decisions. A good organization system helps a lot with this.
 
+### No app fit the way I work:
+
 I tried **TickTick, Google Calendar and Notion**, but none of them fully fit the way I work. I already had a Claude subscription, so I asked myself: **why not build my own?**
+
+### Learn by building:
 
 It was also a chance to explore two skills in a real project:
 
 - **Software development:** from the idea to a working app
 - **LLM integration:** added later, as an AI chat
+
+## How It Works
+
+![How Ultron works: the browser talks to a local Python server, which reads and saves a JSON file and sends masked questions to the NVIDIA API](images/how-it-works.png)
+
+### Why a local server and no database?
+
+It was a choice for the **MVP**: one JSON file was enough for a single user, and it let me build and test the main features first.
+
+Moving to a **database** is already planned for the next versions. Only the server talks to the data file, so the pages should need few changes.
 
 ## What I Developed & Learned
 
