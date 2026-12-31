@@ -99,7 +99,7 @@ function cleanDays(r) {
   const days = r && Array.isArray(r.days) ? [...new Set(r.days.map(Number).filter(n => n >= 0 && n <= 6))].sort() : [];
   return days.length ? days : null;
 }
-const VIEWS = ['dashboard', 'objectives', 'week', 'today', 'ideas', 'brainstorm', 'settings'];
+const VIEWS = ['dashboard', 'objectives', 'week', 'today', 'ideas', 'brainstorm', 'chat', 'settings'];
 // Brainstorm card colors: [key, name, color]. The first one is the default.
 const BCOLORS = [['gray', 'Gray', '#8A9099'], ['red', 'Red', '#E10600'], ['yellow', 'Yellow', '#F5B700'], ['green', 'Green', '#2FBF71'], ['blue', 'Blue', '#3B82F6'], ['purple', 'Purple', '#A855F7']];
 const bcolor = k => (BCOLORS.find(c => c[0] === k) || BCOLORS[0]);
@@ -116,13 +116,17 @@ const IC = {
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4zM12 15v6"/></svg>',
   archive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/></svg>',
+  bookmark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M5 11h14v9H5zM8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+  unlock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M5 11h14v9H5zM8 11V8a4 4 0 0 1 7.5-2"/></svg>',
   repeat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M17 3l3 3-3 3M4 11V9a3 3 0 0 1 3-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 0 1-3 3H4"/></svg>'
 };
 const iconBtn = (act, icon, label, data = '') => `<button class="icon" data-act="${act}" ${data} aria-label="${esc(label)}" title="${esc(label)}">${IC[icon]}</button>`;
 
 /* ---------- state ---------- */
 let state = null;
-const ui = { view: 'dashboard', openBacklog: new Set(), openDone: new Set(), weekDate: new Date(), dayDate: new Date(), undo: null, focusIdea: false, today: dayKey(new Date()), historyAll: false, storeLabel: '', brainSearch: '', brainColor: 'gray' };
+const ui = { view: 'dashboard', openBacklog: new Set(), openDone: new Set(), openStop: new Set(), weekDate: new Date(), dayDate: new Date(), undo: null, focusIdea: false, today: dayKey(new Date()), historyAll: false, storeLabel: '', brainSearch: '', brainColor: 'gray',
+  chat: [], chatBusy: false, chatInfo: null, chatPreview: null };
 
 function emptyState() {
   return { version: 1, meta: { starterNote: true }, areas: [], objectives: [], weeks: {}, days: {}, improvements: [], brainstorms: [] };
@@ -252,8 +256,8 @@ function syncWeek(wk) {
     if (!t.repeat || have.has(t.series)) return;
     ensureWeek(wk).tasks.push({ id: uid(), series: t.series, title: t.title,
       subtopics: (t.subtopics || []).map(s => s.level ? { text: s.text, done: false, level: s.level } : { text: s.text, done: false }),
-      description: t.description || '', notes: t.notes || '', objectiveId: t.objectiveId || null,
-      repeat: { days: [...t.repeat.days], periods: [...t.repeat.periods] } });
+      description: t.description || '', notes: t.notes || '', stoppedAt: t.stoppedAt || '', objectiveId: t.objectiveId || null,
+      repeat: { days: [...t.repeat.days], periods: [...t.repeat.periods] }, ...(t.private ? { private: true } : {}) });
     changed = true;
   });
   return changed;
@@ -355,7 +359,16 @@ function taskDetail(t, wk, readOnlyDay, noDone) {
   }
   const desc = t.description ? `<p class="desc">${esc(t.description)}</p>` : '';
   const notes = t.notes ? `<div class="notes">${esc(t.notes)}</div>` : '';
-  return subs + desc + notes;
+  return stopNote(t, wk, readOnlyDay) + subs + desc + notes;
+}
+// "Where I stopped": a small highlighted button at the top of a task. Click it to read the note
+// (to pick the task up again on another day). In History the note is shown as it is.
+function stopNote(t, wk, readOnlyDay) {
+  if (!t.stoppedAt) return '';
+  if (readOnlyDay) return `<div class="stop-note">${esc(t.stoppedAt)}</div>`;
+  const open = ui.openStop.has(doneKey(wk, t));
+  return `<button class="stop-btn" data-act="toggle-stop" data-wk="${esc(wk)}" data-id="${esc(t.id)}" aria-expanded="${open}">${IC.bookmark}Where I stopped</button>
+    ${open ? `<div class="stop-note">${esc(t.stoppedAt)}</div>` : ''}`;
 }
 // The hidden "Topics completed" section, opened with the + button.
 function topicsCompleted(t, wk) {
@@ -375,8 +388,10 @@ function taskActs(t, wk) {
   const open = ui.openDone.has(doneKey(wk, t));
   const plus = n || open ? `<button class="icon plus-btn" data-act="toggle-done" data-wk="${esc(wk)}" data-id="${esc(t.id)}" aria-expanded="${open}" aria-controls="td-${esc(t.id)}" aria-label="Topics completed (${n})" title="Topics completed (${n})">${IC[open ? 'minus' : 'plus']}</button>` : '';
   const sched = `<button class="icon ${t.repeat || (t.subtopics || []).some(s => s.repeat) ? 'on' : ''}" data-act="schedule-task" data-wk="${esc(wk)}" data-id="${esc(t.id)}" aria-label="Schedule" title="${t.repeat ? 'Repeats: ' + esc(repeatLabel(t.repeat.days)) : 'Schedule'}">${IC.clock}</button>`;
-  return plus + sched;
+  const lock = `<button class="icon lock ${t.private ? 'on' : ''}" data-act="toggle-private" data-wk="${esc(wk)}" data-id="${esc(t.id)}" aria-pressed="${!!t.private}" aria-label="Private: never send to the chat" title="${t.private ? 'Private: the chat never sees this task' : 'Make private (hide from the chat)'}">${IC[t.private ? 'lock' : 'unlock']}</button>`;
+  return plus + lock + sched;
 }
+const editBtn = (t, wk) => iconBtn('edit-task', 'edit', 'Edit task', `data-wk="${esc(wk)}" data-id="${esc(t.id)}"`);
 const repeatTag = t => t.repeat ? `<span class="tag rep" title="Repeats">${IC.repeat}${esc(repeatLabel(t.repeat.days))}</span>` : '';
 function objTag(t) {
   const o = t.objectiveId && objById(t.objectiveId);
@@ -387,7 +402,7 @@ function checkItem(it, t, dk, wk, detailed, period) {
   return `<li class="item ${it.done ? 'done' : ''}">
     <button class="check" data-act="toggle-item" data-day="${dk}" data-id="${esc(it.taskId)}" aria-pressed="${!!it.done}" aria-label="Done: ${esc(t.title)}">${it.done ? '✓' : ''}</button>
     <div class="item-body">${detailed
-      ? `<div class="item-head"><strong>${esc(t.title)}</strong><span class="acts">${taskActs(t, wk)}</span></div>${taskDetail(t, wk)}`
+      ? `<div class="item-head"><strong>${esc(t.title)}</strong><span class="acts">${taskActs(t, wk)}${editBtn(t, wk)}</span></div>${taskDetail(t, wk)}`
       : `<strong>${esc(t.title)}</strong>${t.repeat ? ` <span class="rep-mark" title="Repeats: ${esc(repeatLabel(t.repeat.days))}">${IC.repeat}</span>` : ''}`}</div>
     ${detailed ? '' : iconBtn('unpick', 'del', it.periods.length > 1 ? `Remove from ${periodsLabel([period])}` : 'Remove from this day', `data-day="${dk}" data-id="${esc(it.taskId)}" data-period="${period}"`)}
   </li>`;
@@ -419,7 +434,7 @@ function vDashboard() {
     : `<div class="empty"><p>No tasks picked for today yet.</p><a class="btn red" href="#today">Pick today's tasks</a></div>`;
   const week = tasks.length ? `<div class="week-list">${tasks.map(t => {
       const days = daysPlanned(wk, t.id, now);
-      return `<details data-key="dash-${esc(t.id)}"><summary>${esc(t.title)}${days ? `<span class="tag">${days}</span>` : ''}</summary><div class="task-more">${taskDetail(t, wk, null, true) || '<p class="small muted">No details.</p>'}</div></details>`;
+      return `<details data-key="dash-${esc(t.id)}"><summary><span class="t">${esc(t.title)}</span><span class="sum-end">${days ? `<span class="tag">${days}</span>` : ''}${editBtn(t, wk)}</span></summary><div class="task-more">${taskDetail(t, wk, null, true) || '<p class="small muted">No details.</p>'}</div></details>`;
     }).join('')}</div>${archivedNote(allTasks.length - tasks.length)}`
     : allTasks.length
       ? `<div class="empty"><p>Every task of this week is done. Nice work.</p><a class="btn ghost" href="#settings">See history</a></div>`
@@ -671,6 +686,93 @@ function vSettings() {
   </div>`;
 }
 
+/* ---------- chat (read-only LLM) ----------
+   The conversation lives only in this window: it is not saved, and a reload clears it.
+   chat.py on the server masks private data, calls the cloud model and restores the real words. */
+const CHAT_IDEAS = ['Give me a briefing of today', 'How is my week going?', 'Where did I stop?'];
+// Safe text first (esc), then only **bold** becomes HTML.
+const chatText = s => esc(s).replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+function chatMessage(m, i) {
+  if (m.role === 'user') return `<li class="msg user"><p>${esc(m.content)}</p></li>`;
+  return `<li class="msg"><p>${chatText(m.content)}</p>
+    <details class="small muted" data-key="sent-${i}"><summary>See what was sent to the cloud</summary><pre>${esc('Your message:\n' + m.sent + '\n\nYour data:\n' + m.context)}</pre></details></li>`;
+}
+function vChat() {
+  const info = ui.chatInfo;
+  const head = `<div class="page-head"><div><h1>Chat</h1><p class="muted">Ask about your tasks or get a briefing. It can read, but not change anything.</p></div>
+    ${ui.chat.length ? '<button class="btn ghost" data-act="chat-new">New chat</button>' : ''}</div>`;
+  if (!info) return head + '<p class="muted">Checking the chat…</p>';
+  if (info.error) return head + '<div class="empty"><p>The chat works only on the PC version. If you are there, close Ultron and open it again with <strong>start-ultron.bat</strong>.</p></div>';
+  if (!info.ready) return head + `<div class="panel chat-setup"><h2>Add your API key</h2><ol>
+    <li>In the project folder, copy <strong>.env.example</strong> and name the copy <strong>.env</strong>.</li>
+    <li>Paste your key after <strong>LLM_API_KEY=</strong> and save.</li></ol>
+    <button class="btn red" data-act="chat-check">Check again</button></div>`;
+  const real = info.data === 'real';
+  const note = `<p class="note-bar"><span class="tag ${real ? 'red' : ''}">${real ? 'Your real tasks' : 'Invented tasks'}</span><span>${real
+    ? 'Private tasks and subjects are left out, and names are masked. It can still miss something.'
+    : 'Test mode: the answers are about invented tasks. What you type is still sent, so keep it impersonal.'} Model: ${esc(info.model)}</span></p>`;
+  const list = ui.chat.length ? `<ol class="msgs" aria-live="polite">${ui.chat.map(chatMessage).join('')}${ui.chatBusy ? '<li class="msg muted">Thinking…</li>' : ''}</ol>`
+    : `<div class="empty"><p>Start with one of these:</p><div class="row">${CHAT_IDEAS.map(t => `<button class="btn" data-act="chat-idea" data-text="${esc(t)}">${esc(t)}</button>`).join('')}</div></div>`;
+  return `${head}<div class="chat">${note}${list}
+    <form class="panel chat-new" data-form="chat" novalidate>
+      <textarea id="chat-input" name="content" rows="2" maxlength="4000" placeholder="Write a message… (Enter sends, Shift + Enter makes a new line)" aria-label="Message"></textarea>
+      <button class="btn red" ${ui.chatBusy ? 'disabled' : ''}>Send</button>
+      <p class="err small" role="alert" ${ui.chatError ? '' : 'hidden'}>${esc(ui.chatError)}</p>
+    </form>${chatPreview()}</div>`;
+}
+// Shows what would be sent about the real tasks. The server builds it on this PC and sends nothing out.
+function chatPreview() {
+  const p = ui.chatPreview;
+  return `<section class="panel chat-preview"><div class="panel-head"><h2>What the chat can see</h2><button class="btn ghost sm" data-act="chat-preview">${p ? 'Refresh' : 'Preview my real tasks'}</button></div>
+    ${!p ? '<p class="small muted">See the exact text of your real tasks after the privacy protections. Nothing is sent.</p>'
+    : p.error ? `<p class="err small">${esc(p.error)}</p>`
+    : `<p class="small muted">Nothing was sent. To hide a whole task, press the lock on it.</p>
+      <details data-key="chat-hidden"><summary>Left out: ${p.hidden.length}</summary><ul class="chat-hidden">${p.hidden.map(h => `<li>${esc(h)}</li>`).join('') || '<li>Nothing</li>'}</ul></details>
+      <pre tabindex="0" aria-label="Text the chat can see">${esc(p.text)}</pre>`}</section>`;
+}
+async function loadChatPreview() {
+  try {
+    const r = await fetch('/api/chat/preview', { cache: 'no-store' });
+    const d = await r.json();
+    ui.chatPreview = r.ok ? d : { error: d.error || 'Could not build the preview.' };
+  } catch { ui.chatPreview = { error: 'Could not build the preview. Close Ultron and open it again with start-ultron.bat.' }; }
+  if (ui.view === 'chat') render();
+}
+async function loadChatInfo() {
+  try {
+    const r = await fetch('/api/chat', { cache: 'no-store' });
+    if (!r.ok) throw new Error();
+    ui.chatInfo = await r.json();
+  } catch { ui.chatInfo = { error: true }; }
+  if (ui.view === 'chat') render();
+}
+async function sendChat(text) {
+  if (ui.chatBusy || !text.trim()) return;
+  const talk = ui.chat; // "New chat" makes a new list, so a late answer cannot land in it
+  const question = { role: 'user', content: text.trim() };
+  talk.push(question);
+  ui.chatBusy = true; ui.chatError = '';
+  const box = $('#chat-input'); if (box) box.value = '';
+  const show = () => { if (ui.view !== 'chat') return; render(); const l = $('.msgs'); if (l && l.lastElementChild) l.lastElementChild.scrollIntoView({ block: 'nearest' }); };
+  show();
+  let error = '';
+  try {
+    const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: talk.slice(-12).map(({ role, content }) => ({ role, content })) }) });
+    const d = await r.json();
+    if (r.ok) talk.push({ role: 'assistant', content: d.answer, sent: d.sent, context: d.context });
+    else error = d.error || 'Something went wrong.';
+  } catch { error = 'Could not reach Ultron. Is the server running?'; }
+  if (talk !== ui.chat) return;
+  ui.chatBusy = false;
+  ui.chatError = error;
+  if (error) { // give the message back, so it is not lost
+    talk.splice(talk.indexOf(question), 1);
+    const b = $('#chat-input'); if (b && !b.value) b.value = question.content;
+  }
+  show();
+}
+
 /* ---------- render ---------- */
 function render(viewChanged) {
   if (state && syncSchedules()) Store.save(state); // a new day or week may bring repeating tasks
@@ -680,7 +782,7 @@ function render(viewChanged) {
   const focusId = !viewChanged && document.activeElement && document.activeElement.id;
   // Fold-out sections (<details>) that were open stay open after the redraw.
   const openKeys = viewChanged ? [] : [...v.querySelectorAll('details[data-key][open]')].map(d => d.dataset.key);
-  v.innerHTML = { dashboard: vDashboard, objectives: vObjectives, week: vWeek, today: vToday, ideas: vIdeas, brainstorm: vBrainstorm, settings: vSettings }[ui.view]();
+  v.innerHTML = { dashboard: vDashboard, objectives: vObjectives, week: vWeek, today: vToday, ideas: vIdeas, brainstorm: vBrainstorm, chat: vChat, settings: vSettings }[ui.view]();
   Object.entries(keep).forEach(([id, val]) => { const el = document.getElementById(id); if (el) el.value = val; });
   v.querySelectorAll('details[data-key]').forEach(d => { if (openKeys.includes(d.dataset.key)) d.open = true; });
   if (focusId) { const el = document.getElementById(focusId); if (el) el.focus(); }
@@ -692,6 +794,8 @@ function route() {
   const h = location.hash.slice(1);
   ui.view = VIEWS.includes(h) ? h : 'dashboard';
   if (state) { render(true); window.scrollTo(0, 0); }
+  ui.chatPreview = null; // it may be old
+  if (ui.view === 'chat') loadChatInfo();
 }
 
 /* ---------- modal form & toast ---------- */
@@ -790,14 +894,16 @@ function objectiveForm(o, preset) {
 }
 // Same form for both sprints. With a `day`, the new task goes into that day's
 // week AND straight onto that day, at the chosen time of day.
-function taskForm(t, day) {
-  const wk = weekKey(day || ui.weekDate);
+// `inWeek` = the week of the task being edited (the dashboard always edits this week's tasks).
+function taskForm(t, day, inWeek) {
+  const wk = inWeek || weekKey(day || ui.weekDate);
   const objs = state.objectives.map(o => [o.id, `${o.level === 'big' ? 'Big' : 'Main'}: ${o.title}`]);
   const fields = [
     { key: 'title', label: 'Task title', required: true, max: 140 },
     { key: 'subtopics', label: 'Subtopics', hint: 'one per line · # topic, ## sub-topic, ### deeper…', type: 'textarea', rows: 4 },
     { key: 'description', label: 'Brief description', type: 'textarea', rows: 2 },
     { key: 'notes', label: 'Important notes', hint: 'optional', type: 'textarea', rows: 2 },
+    { key: 'stoppedAt', label: 'Where I stopped', hint: 'optional · to continue another day', type: 'textarea', rows: 2 },
     { key: 'objectiveId', label: 'Objective', hint: 'optional', type: 'select', options: [['', 'None'], ...objs] }
   ];
   const isToday = day && dayKey(day) === dayKey(new Date());
@@ -818,7 +924,7 @@ function taskForm(t, day) {
         if (level) s.level = level; else delete s.level;
         return s;
       });
-      const data = { title: v.title, subtopics, description: v.description.trim(), notes: v.notes.trim(), objectiveId: v.objectiveId || null };
+      const data = { title: v.title, subtopics, description: v.description.trim(), notes: v.notes.trim(), stoppedAt: v.stoppedAt.trim(), objectiveId: v.objectiveId || null };
       if (t) { Object.assign(findTask(wk, t.id), data); return; }
       const id = uid();
       ensureWeek(wk).tasks.push({ id, ...data });
@@ -845,7 +951,7 @@ function importForm(wk) {
   // Short preview: the title and up to 2 topics. The "…" only says there is more; it is not a button.
   const item = (k, { t, done }) => {
     const subs = (t.subtopics || []).map(s => s.text);
-    const more = subs.length > 2 || t.description || t.notes;
+    const more = subs.length > 2 || t.description || t.notes || t.stoppedAt;
     return `<label class="imp-item"><input type="checkbox" name="imp" value="${esc(k)}|${esc(t.id)}">
       <span class="imp-body"><span class="imp-title">${esc(t.title)}${done ? ' <span class="tag">Done</span>' : ''}</span>
       ${subs.slice(0, 2).map(s => `<span class="imp-sub">${esc(s)}</span>`).join('')}${more ? '<span class="imp-more" title="Has more details">…</span>' : ''}</span></label>`;
@@ -877,9 +983,10 @@ function copyTask(t) {
       if (s.level) o.level = s.level;
       return o;
     }),
-    description: t.description || '', notes: t.notes || '',
+    description: t.description || '', notes: t.notes || '', stoppedAt: t.stoppedAt || '',
     objectiveId: t.objectiveId && objById(t.objectiveId) ? t.objectiveId : null };
   if (t.repeat) c.repeat = { days: [...t.repeat.days], periods: [...t.repeat.periods] };
+  if (t.private) c.private = true;
   return c;
 }
 
@@ -1004,6 +1111,17 @@ const actions = {
   'close-modal': closeModal,
   'keep-editing': keepEditing,
   undo: () => { if (!ui.undo) return; state = JSON.parse(ui.undo); ui.undo = null; Store.save(state); render(); $('#toast').hidden = true; },
+  // chat
+  // Private = never sent to the chat. It applies to the same task in every week (same series or same title).
+  'toggle-private': b => { const t = findTask(b.dataset.wk, b.dataset.id); if (!t) return;
+    const on = !t.private, key = x => x.series || x.id, name = x => x.title.trim().toLowerCase(), k = key(t), n = name(t);
+    commit(() => Object.values(state.weeks).forEach(w => ((w && w.tasks) || []).forEach(x => {
+      if (key(x) === k || name(x) === n) { if (on) x.private = true; else delete x.private; } })));
+    toast(on ? `"${t.title}" is private: the chat will not see it.` : `The chat can see "${t.title}" again.`); },
+  'chat-preview': loadChatPreview,
+  'chat-new': () => { ui.chat = []; ui.chatBusy = false; ui.chatError = ''; render(); },
+  'chat-check': loadChatInfo,
+  'chat-idea': b => sendChat(b.dataset.text),
   // objectives
   'add-area': () => openForm({ title: 'New area of life', fields: [{ key: 'name', label: 'Area name', required: true, max: 60 }],
     onSave: v => commit(() => state.areas.push({ id: uid(), name: v.name })) }),
@@ -1021,7 +1139,7 @@ const actions = {
   // weekly sprint
   'add-task': () => taskForm(null),
   'import-tasks': () => importForm(weekKey(ui.weekDate)),
-  'edit-task': b => taskForm(findTask(weekKey(ui.weekDate), b.dataset.id)),
+  'edit-task': b => { const wk = b.dataset.wk || weekKey(ui.weekDate); taskForm(findTask(wk, b.dataset.id), null, wk); },
   'del-task': b => { const wk = weekKey(ui.weekDate), t = findTask(wk, b.dataset.id);
     commit(() => { ensureWeek(wk).tasks = weekTasks(wk).filter(x => x.id !== t.id);
       Object.values(state.days).forEach(d => { d.items = d.items.filter(i => i.taskId !== t.id); });
@@ -1073,6 +1191,7 @@ const actions = {
     commit(() => t.subtopics.forEach(s => { delete s.held; }),
       n === 1 ? 'Moved 1 topic to Topics completed (+).' : `Moved ${n} topics to Topics completed (+).`);
   },
+  'toggle-stop': b => { const k = `${b.dataset.wk}:${b.dataset.id}`; ui.openStop.has(k) ? ui.openStop.delete(k) : ui.openStop.add(k); render(); },
   'toggle-done': b => { const k = `${b.dataset.wk}:${b.dataset.id}`; ui.openDone.has(k) ? ui.openDone.delete(k) : ui.openDone.add(k); render(); },
   // Schedule window: the arrow opens "Repeat only some topics"; "Show all topics" reveals the rest.
   'sched-toggle': b => { const open = b.getAttribute('aria-expanded') !== 'true';
@@ -1155,7 +1274,7 @@ document.addEventListener('submit', e => {
   const f = e.target;
   e.preventDefault();
   const v = Object.fromEntries(new FormData(f).entries());
-  Object.keys(v).forEach(k => { if (typeof v[k] === 'string' && !/subtopics|description|notes|problem|proposal|content/.test(k)) v[k] = v[k].trim(); });
+  Object.keys(v).forEach(k => { if (typeof v[k] === 'string' && !/subtopics|description|notes|stoppedAt|problem|proposal|content/.test(k)) v[k] = v[k].trim(); });
   if (f.dataset.form === 'modal' && modalSave) {
     const missing = modalSave.fields.filter(x => x.required && !String(v[x.key] || '').trim());
     if (missing.length) { const er = $('#merr'); er.textContent = `Please fill in: ${missing.map(x => x.label).join(', ')}.`; er.hidden = false; return; }
@@ -1176,6 +1295,8 @@ document.addEventListener('submit', e => {
     f.reset();
     commit(() => { state.improvements.push({ id: uid(), title: v.title, problem: v.problem.trim(), priority: v.priority || 'medium', proposal: (v.proposal || '').trim(), done: false, created: new Date().toISOString() }); });
     toast(`Saved "${v.title}".`);
+  } else if (f.dataset.form === 'chat') {
+    sendChat(v.content || '');
   } else if (f.dataset.form === 'brain') {
     if (!v.title) { const er = $('#brain-err'); er.textContent = 'Please write a title.'; er.hidden = false; $('#brain-title').focus(); return; }
     const content = (v.content || '').trim();
@@ -1195,6 +1316,12 @@ document.addEventListener('input', e => {
 document.addEventListener('keydown', e => {
   const f = e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.closest && e.target.closest('form[data-form="brain"]');
   if (f) { e.preventDefault(); f.requestSubmit(); }
+});
+
+// Chat: Enter sends, Shift + Enter makes a new line. (isComposing = still typing an accent.)
+document.addEventListener('keydown', e => {
+  if (e.target.id !== 'chat-input' || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+  e.preventDefault(); e.target.form.requestSubmit();
 });
 
 /* ---------- save status & boot ---------- */

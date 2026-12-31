@@ -2,6 +2,7 @@
 
 - Serves the app from the "app" folder at http://127.0.0.1:8765
 - Saves your data to data/ultron.json (plus one backup per day in data/backups)
+- Answers the Chat page (chat.py). This is the only part that sends anything to the internet.
 - Listens only on 127.0.0.1, so it is NOT visible to other devices or the internet.
 - Each save carries a revision number ("rev"). A save based on an old revision
   (for example from a second, outdated window) is refused, so it cannot erase newer data.
@@ -19,9 +20,12 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+import chat
+
+ROOT = Path(__file__).resolve().parent.parent  # the project folder
 APP_DIR = ROOT / "app"
 MAX_BODY = 5 * 1024 * 1024  # 5 MB
+MAX_CHAT_BODY = 200 * 1024  # 200 KB
 
 args = argparse.ArgumentParser(description="Ultron local server")
 args.add_argument("--port", type=int, default=8765)
@@ -65,7 +69,35 @@ class Handler(SimpleHTTPRequestHandler):
             if not DATA_FILE.exists():
                 return self.send_json(200, None)  # first start: no data yet
             return self.send_json(200, json.loads(DATA_FILE.read_text("utf-8")))
+        if self.path.split("?")[0] == "/api/chat":
+            return self.send_json(200, chat.status())
+        if self.path.split("?")[0] == "/api/chat/preview":
+            try:
+                return self.send_json(200, chat.preview(DATA_DIR))
+            except chat.ChatError as e:
+                return self.send_json(500, {"error": str(e)})
         return super().do_GET()
+
+    def do_POST(self):
+        """Chat: one question in, one answer out. It never changes your data."""
+        if not self.safe_request():
+            return self.send_error(403)
+        if self.path != "/api/chat":
+            return self.send_error(404)
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self.send_json(415, {"error": "send JSON"})
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > MAX_CHAT_BODY:
+            return self.send_json(413, {"error": "The conversation is too long. Start a new chat."})
+        try:
+            body = json.loads(self.rfile.read(length))
+        except ValueError:
+            return self.send_json(400, {"error": "invalid JSON"})
+        try:
+            messages = body.get("messages") if isinstance(body, dict) else None
+            return self.send_json(200, chat.ask(messages, DATA_DIR))
+        except chat.ChatError as e:
+            return self.send_json(502, {"error": str(e)})
 
     def do_PUT(self):
         if not self.safe_request():
